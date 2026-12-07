@@ -19,6 +19,12 @@ function loadTs(path, imports = {}) {
 }
 
 const helpers = loadTs("../src/lib/external-knockout-booking.ts");
+
+test("knockout booking length defaults follow the format", () => {
+  assert.equal(helpers.externalKnockoutDefaultMinutes("singles"), 60);
+  assert.equal(helpers.externalKnockoutDefaultMinutes("doubles"), 120);
+  assert.equal(helpers.externalKnockoutDefaultMinutes("team"), 240);
+});
 const startsAt = new Date(Date.now() + 3 * 86400_000);
 startsAt.setUTCHours(19, 0, 0, 0);
 const endsAt = new Date(startsAt.getTime() + 120 * 60_000);

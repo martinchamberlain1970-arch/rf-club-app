@@ -9,6 +9,12 @@ export const externalKnockoutFormats = {
   team: "Team",
 } as const;
 
+export function externalKnockoutDefaultMinutes(format: string) {
+  if (format === "team") return 240;
+  if (format === "doubles") return 120;
+  return 60;
+}
+
 export function externalKnockoutDetails(league: unknown, format: unknown) {
   if (typeof league !== "string" || !Object.hasOwn(externalKnockoutLeagues, league)
     || typeof format !== "string" || !Object.hasOwn(externalKnockoutFormats, format)) return null;
