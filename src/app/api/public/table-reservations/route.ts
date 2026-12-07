@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { readExternalKnockout } from "@/lib/external-knockout-booking";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -57,6 +58,7 @@ export async function GET(request: NextRequest) {
     tables: tablesResult.data ?? [],
     reservations: reservations.map((reservation) => ({
       ...reservation,
+      participant_two: readExternalKnockout(reservation) ? null : reservation.participant_two,
       playerName: reservation.purpose === "league_match"
         ? reservation.team_name || names.get(reservation.booked_for_player_id) || "League booking"
         : reservation.purpose === "other"

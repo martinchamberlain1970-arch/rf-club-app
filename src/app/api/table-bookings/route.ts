@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { sendPushToUserIds } from "@/lib/push-server";
 import { sendCompetitionBookingEmails } from "@/lib/table-booking-email";
+import { externalKnockoutDetails, readExternalKnockout } from "@/lib/external-knockout-booking";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -215,7 +216,8 @@ export async function GET(request: NextRequest) {
       requester_email: auth.isSuper || reservation.booked_by_user_id === auth.user.id ? reservation.requester_email : null,
       playerName: names.get(reservation.booked_for_player_id) || "Player",
       participant_one: reservation.participant_one || names.get(reservation.participant_one_player_id) || null,
-      participant_two: reservation.participant_two || names.get(reservation.participant_two_player_id) || null,
+      participant_two: readExternalKnockout(reservation) && !auth.isSuper && reservation.booked_by_user_id !== auth.user.id
+        ? null : reservation.participant_two || names.get(reservation.participant_two_player_id) || null,
     })),
     availability: hoursResult.data ?? [],
     temporaryAvailability: temporaryHoursError ? [] : temporaryHoursResult.data ?? [],
@@ -496,6 +498,10 @@ export async function POST(request: NextRequest) {
     const reservation = reservationResult.data;
     if (!reservation) return NextResponse.json({ error: "Booking request not found." }, { status: 404 });
     if (action === "approve") {
+      const externalKnockout = readExternalKnockout(reservation);
+      if (externalKnockout && (reservation.status !== "pending" || new Date(reservation.starts_at).getTime() <= Date.now())) {
+        return NextResponse.json({ error: "Only a pending external knockout request that has not started can be approved." }, { status: 409 });
+      }
       const startInLondon = londonDateParts(new Date(reservation.starts_at));
       const endInLondon = londonDateParts(new Date(reservation.ends_at));
       const [effectiveHours, blockResult] = await Promise.all([
@@ -507,11 +513,14 @@ export async function POST(request: NextRequest) {
       const withinHours = effectiveHours && startInLondon.date === endInLondon.date && startInLondon.minutes >= timeMinutes(effectiveHours.opens_at) && endInLondon.minutes <= timeMinutes(effectiveHours.closes_at);
       if (!withinHours) return NextResponse.json({ error: "This request is now outside the table's published booking hours." }, { status: 409 });
       if (blockResult.data) return NextResponse.json({ error: `This request overlaps an unavailable period: ${blockResult.data.title}.` }, { status: 409 });
-      const updateResult = await auth.client.from("table_reservations").update({ status: "booked", reviewed_at: new Date().toISOString(), reviewed_by_user_id: auth.user.id, rejection_reason: null }).eq("id", reservationId);
+      let approval = auth.client.from("table_reservations").update({ status: "booked", reviewed_at: new Date().toISOString(), reviewed_by_user_id: auth.user.id, rejection_reason: null }).eq("id", reservationId);
+      if (externalKnockout) approval = approval.eq("status", "pending").eq("starts_at", reservation.starts_at).eq("ends_at", reservation.ends_at).eq("team_name", externalKnockout.marker).eq("participant_two", reservation.participant_two);
+      const updateResult = await approval.select("id").maybeSingle();
       if (updateResult.error) {
         if (updateResult.error.code === "23P01") return NextResponse.json({ error: "This request clashes with a booking that has already been accepted." }, { status: 409 });
         return NextResponse.json({ error: updateResult.error.message }, { status: 400 });
       }
+      if (!updateResult.data) return NextResponse.json({ error: "This request changed before approval. Refresh and try again." }, { status: 409 });
     } else if (action === "reject") {
       if (!reason) return NextResponse.json({ error: "Enter a reason for rejecting this request." }, { status: 400 });
       const updateResult = await auth.client.from("table_reservations").update({ status: "rejected", reviewed_at: new Date().toISOString(), reviewed_by_user_id: auth.user.id, rejection_reason: reason }).eq("id", reservationId);
@@ -554,25 +563,32 @@ export async function POST(request: NextRequest) {
 
   if (!auth.playerId && !auth.isSuper) return NextResponse.json({ error: "Link your app account to a player profile before booking." }, { status: 409 });
   const editingReservationId = action === "edit" ? String(body?.reservationId ?? "") : null;
+  const requestedPurpose = String(body?.purpose ?? "fixture");
+  let externalBookingPlayerId: string | null = null;
   if (action !== "book" && action !== "edit") return NextResponse.json({ error: "Unknown table-booking action." }, { status: 400 });
   if (editingReservationId) {
-    const existingResult = await auth.client.from("table_reservations").select("id,booked_by_user_id,status").eq("id", editingReservationId).maybeSingle();
+    const existingResult = await auth.client.from("table_reservations").select("id,booked_by_user_id,status,purpose,team_name,booked_for_player_id").eq("id", editingReservationId).maybeSingle();
     if (existingResult.error) return NextResponse.json({ error: existingResult.error.message }, { status: 400 });
     if (!existingResult.data || !["booked", "pending", "rejected"].includes(existingResult.data.status)) return NextResponse.json({ error: "That active booking request could not be found." }, { status: 404 });
     if (!auth.isSuper && existingResult.data.booked_by_user_id !== auth.user.id) return NextResponse.json({ error: "Only the person who made this booking or the Super User can edit it." }, { status: 403 });
+    if (Boolean(readExternalKnockout(existingResult.data)) !== (requestedPurpose === "external_knockout")) return NextResponse.json({ error: "Create a new request to change to a different booking type." }, { status: 400 });
+    externalBookingPlayerId = existingResult.data.booked_for_player_id;
   }
   const tableId = String(body?.tableId ?? "");
   const startsAt = new Date(String(body?.startsAt ?? ""));
   const endsAt = new Date(String(body?.endsAt ?? ""));
-  const requestedPurpose = String(body?.purpose ?? "fixture");
-  const purpose = ["fixture", "league_match", "other"].includes(requestedPurpose) ? requestedPurpose : "fixture";
+  const isExternalKnockout = requestedPurpose === "external_knockout";
+  const knockout = isExternalKnockout ? externalKnockoutDetails(body?.externalLeague, body?.externalFormat) : null;
+  const opponent = String(body?.externalOpponent ?? "").trim().slice(0, 80);
+  if (isExternalKnockout && (!knockout || !opponent)) return NextResponse.json({ error: "Choose the external league and knockout format, and enter your opponent." }, { status: 400 });
+  const purpose = isExternalKnockout ? "other" : ["fixture", "league_match", "other"].includes(requestedPurpose) ? requestedPurpose : "fixture";
   const competitionId = purpose === "fixture" ? String(body?.competitionId ?? "") || null : null;
   const participantOnePlayerId = purpose === "fixture" ? String(body?.participantOnePlayerId ?? "") || null : null;
   const participantTwoPlayerId = purpose === "fixture" ? String(body?.participantTwoPlayerId ?? "") || null : null;
-  let participantOne = String(body?.participantOne ?? "").trim().slice(0, 80) || null;
-  let participantTwo = String(body?.participantTwo ?? "").trim().slice(0, 80) || null;
-  const teamName = String(body?.teamName ?? "").trim().slice(0, 120) || null;
-  const otherReason = String(body?.otherReason ?? "").trim().slice(0, 240) || null;
+  let participantOne = knockout ? null : String(body?.participantOne ?? "").trim().slice(0, 80) || null;
+  let participantTwo = knockout ? opponent : String(body?.participantTwo ?? "").trim().slice(0, 80) || null;
+  const teamName = knockout?.marker ?? (purpose === "league_match" ? String(body?.teamName ?? "").trim().slice(0, 120) || null : null);
+  const otherReason = knockout?.title ?? (String(body?.otherReason ?? "").trim().slice(0, 240) || null);
   if (purpose === "fixture" && (!competitionId || !participantOnePlayerId || !participantTwoPlayerId)) return NextResponse.json({ error: "Choose the competition and both players." }, { status: 400 });
   if (purpose === "fixture" && participantOnePlayerId === participantTwoPlayerId) return NextResponse.json({ error: "Choose two different players." }, { status: 400 });
   if (purpose === "league_match" && !teamName) return NextResponse.json({ error: "Enter details of the team practice, friendly or knockout." }, { status: 400 });
@@ -586,12 +602,19 @@ export async function POST(request: NextRequest) {
   if (!tableResult.data?.is_active) return NextResponse.json({ error: "That table is not available." }, { status: 404 });
   const standardMinutes = tableResult.data.sport_type === "pool" ? 30 : 60;
   const { eligibleSports, canBookOther, teamBookingSports } = await eligibility(auth);
-  if (!eligibleSports.includes(tableResult.data.sport_type)) return NextResponse.json({ error: `You do not currently have ${tableResult.data.sport_type} table booking access.` }, { status: 403 });
-  if (purpose === "other" && !canBookOther) return NextResponse.json({ error: "Other bookings are limited to team captains, vice-captains and the Super User." }, { status: 403 });
+  if (knockout) {
+    if (tableResult.data.sport_type !== "pool") return NextResponse.json({ error: "External league knockouts can only be booked on the pool table." }, { status: 400 });
+    if (knockout.format === "team" && !teamBookingSports.includes("pool")) return NextResponse.json({ error: "Only pool captains, vice-captains and the Super User can request team knockouts." }, { status: 403 });
+    if (durationMinutes % 30 !== 0 || startInLondon.minutes % 30 !== 0) return NextResponse.json({ error: "Knockout bookings must start on the hour or half hour and use 30-minute steps." }, { status: 400 });
+    const player = await auth.client.from("players").select("id").eq("id", externalBookingPlayerId ?? auth.playerId ?? "").eq("is_archived", false).maybeSingle();
+    if (player.error || !player.data) return NextResponse.json({ error: "Link your app account to an active player profile before requesting a knockout." }, { status: 403 });
+  }
+  if (!knockout && !eligibleSports.includes(tableResult.data.sport_type)) return NextResponse.json({ error: `You do not currently have ${tableResult.data.sport_type} table booking access.` }, { status: 403 });
+  if (!knockout && purpose === "other" && !canBookOther) return NextResponse.json({ error: "Other bookings are limited to team captains, vice-captains and the Super User." }, { status: 403 });
   const canBookTeamMatch = teamBookingSports.includes(tableResult.data.sport_type);
   if (purpose === "league_match" && !canBookTeamMatch) return NextResponse.json({ error: `${tableResult.data.sport_type === "pool" ? "Pool" : "Snooker"} team bookings are limited to that team's captains, vice-captains and the Super User.` }, { status: 403 });
   if (!auth.isSuper && purpose === "league_match" && (durationMinutes % 30 !== 0 || durationMinutes > 360)) return NextResponse.json({ error: "Team bookings must be in 30-minute steps and can be up to 6 hours." }, { status: 400 });
-  if (!auth.isSuper && purpose !== "league_match" && durationMinutes !== standardMinutes) return NextResponse.json({ error: `${tableResult.data.sport_type === "pool" ? "Pool" : "Snooker"} competition bookings must be ${standardMinutes}-minute sessions.` }, { status: 400 });
+  if (!knockout && !auth.isSuper && purpose !== "league_match" && durationMinutes !== standardMinutes) return NextResponse.json({ error: `${tableResult.data.sport_type === "pool" ? "Pool" : "Snooker"} competition bookings must be ${standardMinutes}-minute sessions.` }, { status: 400 });
   if (!auth.isSuper && startInLondon.minutes % 30 !== 0) return NextResponse.json({ error: "Table bookings must start on the hour or half hour." }, { status: 400 });
   if (purpose === "fixture") {
     const competitionResult = await auth.client.from("competitions").select("id,name,sport_type,is_archived,is_completed").eq("id", competitionId).maybeSingle();
@@ -635,10 +658,10 @@ export async function POST(request: NextRequest) {
   if (bookedConflict.error) return NextResponse.json({ error: bookedConflict.error.message }, { status: 400 });
   if ((bookedConflict.count ?? 0) > 0) return NextResponse.json({ error: "That table is already booked during this time." }, { status: 409 });
   const autoApproved = purpose === "fixture";
-  const status = auth.isSuper || autoApproved ? "booked" : "pending";
+  const status = !knockout && (auth.isSuper || autoApproved) ? "booked" : "pending";
   const reviewedAt = status === "booked" ? new Date().toISOString() : null;
-  const reviewedByUserId = auth.isSuper ? auth.user.id : null;
-  const bookedForPlayerId = purpose === "fixture" ? participantOnePlayerId : auth.playerId;
+  const reviewedByUserId = auth.isSuper && status === "booked" ? auth.user.id : null;
+  const bookedForPlayerId = purpose === "fixture" ? participantOnePlayerId : knockout ? externalBookingPlayerId ?? auth.playerId : auth.playerId;
   if (!bookedForPlayerId) return NextResponse.json({ error: "Choose a competition fixture with two players, or link the Super User account to a player profile first." }, { status: 409 });
   if (editingReservationId) {
     const updateResult = await auth.client.from("table_reservations").update({ table_id: tableId, booked_for_player_id: bookedForPlayerId, starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString(), purpose, notes: purpose === "other" ? otherReason : null, participant_one: participantOne, participant_two: participantTwo, team_name: teamName, competition_id: competitionId, participant_one_player_id: participantOnePlayerId, participant_two_player_id: participantTwoPlayerId, status, rejection_reason: null, reviewed_at: reviewedAt, reviewed_by_user_id: reviewedByUserId, cancelled_at: null, cancelled_by_user_id: null }).eq("id", editingReservationId).select("id").maybeSingle();
@@ -647,7 +670,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: updateResult.error.message }, { status: 400 });
     }
     if (!updateResult.data) return NextResponse.json({ error: "The booking was not updated. Refresh the page and try again." }, { status: 409 });
-    await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: auth.isSuper ? "table_reservation_edited" : "table_booking_edit_requested", entity_type: "table_reservation", entity_id: editingReservationId, summary: `${auth.isSuper ? "Cue table reservation edited" : "Cue table booking edit submitted for approval"}: ${startsAt.toISOString()} to ${endsAt.toISOString()}.`, meta: { table_id: tableId, player_id: auth.playerId, purpose } });
+    const confirmedEdit = auth.isSuper && status === "booked";
+    await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: confirmedEdit ? "table_reservation_edited" : "table_booking_edit_requested", entity_type: "table_reservation", entity_id: editingReservationId, summary: `${confirmedEdit ? "Cue table reservation edited" : "Cue table booking edit submitted for approval"}: ${startsAt.toISOString()} to ${endsAt.toISOString()}.`, meta: { table_id: tableId, player_id: auth.playerId, purpose } });
     if (status === "booked" && purpose === "fixture" && competitionId && participantOnePlayerId && participantTwoPlayerId && participantOne && participantTwo) {
       await sendCompetitionBookingEmails(auth.client, {
         id: editingReservationId,
@@ -690,7 +714,7 @@ export async function POST(request: NextRequest) {
         endsAt: endsAt.toISOString(),
       }, { user: auth.user, role: auth.role }, "confirmed").catch(() => null);
     }
-  } else if (!auth.isSuper) {
+  } else if (status === "pending" && !auth.isSuper) {
     const managersResult = await auth.client.from("app_users").select("id").in("role", ["owner", "super"]);
     await sendPushToUserIds(auth.client, (managersResult.data ?? []).map((manager) => manager.id), {
       title: "New table-booking request",
