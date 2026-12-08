@@ -17,6 +17,7 @@ type SendEmailInput = {
   fromAddress?: string;
   fromName?: string;
   replyTo?: string | null;
+  idempotencyKey?: string;
 };
 
 export async function sendEmail(input: SendEmailInput) {
@@ -33,6 +34,7 @@ export async function sendEmail(input: SendEmailInput) {
       Authorization: `Bearer ${requiredEnv("RESEND_API_KEY")}`,
       "Content-Type": "application/json",
       "User-Agent": "rack-and-frame-club/1.0",
+      ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : {}),
     },
     body: JSON.stringify({
       from,

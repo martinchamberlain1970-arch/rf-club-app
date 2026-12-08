@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
@@ -8,6 +8,9 @@ import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const cronSecret = process.env.CRON_SECRET;
+const catchUpDate = "2026-12-13";
+const catchUpMessage = "Please bring your Masters Pool and Snooker fixtures up to date by Sunday 13 December. If you’ve played, enter the result. If you haven’t, agree a time or request a permitted reschedule in the app. If you’ve already submitted a result or request, there’s no need to submit again. Sunday is a catch-up target, not an extension or a replacement for the final deadlines shown below.";
+export const maxDuration = 60;
 
 type DigestMatch = {
   id: string;
@@ -77,17 +80,46 @@ export async function GET(request: NextRequest) {
   const authorized = cronSecret ? token === cronSecret : Boolean(request.headers.get("x-vercel-cron"));
   if (!authorized) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+  return runDigest(client);
+}
+
+export async function POST(request: NextRequest) {
+  if (!supabaseUrl || !serviceRoleKey || !hasMailerConfig()) return NextResponse.json({ error: "Server email is not configured." }, { status: 500 });
+  const token = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+  const { data: { user } } = await client.auth.getUser(token);
+  if (!user) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  const { data: profile, error } = await client.from("app_users").select("role").eq("id", user.id).maybeSingle();
+  const superEmail = (process.env.SUPER_ADMIN_EMAIL ?? process.env.NEXT_PUBLIC_SUPER_ADMIN_EMAIL ?? process.env.NEXT_PUBLIC_OWNER_EMAIL ?? "").trim().toLowerCase();
+  if (error || (!["owner", "super"].includes(profile?.role) && !(superEmail && user.email?.toLowerCase() === superEmail))) {
+    return NextResponse.json({ error: "Super User access required." }, { status: 403 });
+  }
+  const today = londonDateIso();
+  if (today < "2026-12-08" || today > catchUpDate) return NextResponse.json({ error: "This one-off campaign is outside its sending dates." }, { status: 410 });
+  const body = await request.json().catch(() => null);
+  if (!["preview", "send"].includes(body?.action)) return NextResponse.json({ error: "Choose preview or send." }, { status: 400 });
+  return runDigest(client, { userId: user.id, email: user.email, preview: body.action === "preview" });
+}
+
+async function runDigest(client: SupabaseClient, catchUp?: { userId: string; email?: string; preview: boolean }) {
   const now = new Date();
-  const weekStart = londonDateIso(now);
-  if (new Date(`${weekStart}T12:00:00Z`).getUTCDay() !== 1) {
+  const today = londonDateIso(now);
+  const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
+  if (!catchUp && weekday !== 1) {
     return NextResponse.json({ ok: true, sent: 0, reason: "The weekly digest runs on Mondays." });
   }
+  const weekStart = addDays(today, -((weekday + 6) % 7));
   const windowEnd = addDays(weekStart, 7);
+  const auditAction = catchUp ? "masters_catch_up_20261213" : "fixture_weekly_digest";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://rf-club-app.vercel.app").replace(/\/$/, "");
 
-  const competitionsResult = await client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
+  let competitionsQuery = client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
+  if (catchUp) competitionsQuery = competitionsQuery.in("name", ["Greenhithe Legion Masters Pool 2026", "Greenhithe Legion Masters Snooker 2026"]);
+  const competitionsResult = await competitionsQuery;
   if (competitionsResult.error) return NextResponse.json({ error: competitionsResult.error.message }, { status: 400 });
   const competitions = new Map((competitionsResult.data ?? []).map((row) => [row.id as string, String(row.name)]));
+  if (catchUp && competitions.size !== 2) return NextResponse.json({ error: "Both Masters competitions could not be verified." }, { status: 409 });
   if (!competitions.size) return NextResponse.json({ ok: true, sent: 0, skipped: 0 });
   const [matchesResult, entriesResult] = await Promise.all([
     client.from("matches").select("id,competition_id,player1_id,player2_id,scheduled_for,round_no").in("competition_id", [...competitions.keys()]).eq("is_archived", false).in("status", ["pending", "in_progress"]),
@@ -107,7 +139,8 @@ export async function GET(request: NextRequest) {
     client.from("app_users").select("id,linked_player_id,email").in("linked_player_id", playerIds),
     matchIds.length ? client.from("result_submissions").select("match_id,status").in("match_id", matchIds).in("status", ["pending", "approved"]) : empty,
     matchIds.length ? client.from("league_reschedule_requests").select("match_id,status,original_scheduled_for,requested_scheduled_for,created_at").in("match_id", matchIds).in("status", ["pending", "approved"]).order("created_at", { ascending: true }) : empty,
-    client.from("audit_logs").select("entity_id").eq("entity_type", "player").eq("action", "fixture_weekly_digest_sent").filter("meta->>week_start", "eq", weekStart).gte("created_at", `${weekStart}T00:00:00Z`),
+    catchUp ? client.from("audit_logs").select("entity_id").eq("entity_type", "player").eq("action", `${auditAction}_sent`)
+      : client.from("audit_logs").select("entity_id").eq("entity_type", "player").eq("action", `${auditAction}_sent`).filter("meta->>week_start", "eq", weekStart).gte("created_at", `${weekStart}T00:00:00Z`),
     matchIds.length ? client.from("league_fixture_deadline_exceptions").select("match_id,extended_until,is_active").in("match_id", matchIds).eq("is_active", true) : empty,
   ]);
   const queryError = playersResult.error || linkedUsersResult.error || submissionResult.error || rescheduleResult.error || priorDigestResult.error || exceptionResult.error;
@@ -136,6 +169,10 @@ export async function GET(request: NextRequest) {
   const alreadySent = new Set((priorDigestResult.data ?? []).map((row) => row.entity_id));
   let sent = 0;
   let skipped = 0;
+  let noEmail = 0;
+  let failed = 0;
+  let ready = 0;
+  let auditFailures = 0;
 
   for (const playerId of playerIds) {
     if (alreadySent.has(playerId)) { skipped += 1; continue; }
@@ -180,7 +217,9 @@ export async function GET(request: NextRequest) {
       return [contactByEntry.get(entry.id)?.email?.trim(), signup?.email?.trim()].filter(Boolean) as string[];
     });
     const email = candidateEmails[0] || linkedUser?.email?.trim() || null;
-    if (!email) { skipped += 1; continue; }
+    if (!email) { skipped += 1; noEmail += 1; continue; }
+    ready += 1;
+    if (catchUp?.preview) continue;
     const playerName = names.get(playerId) || "Player";
     const byDeadline = (a: DigestItem, b: DigestItem) => a.finalDeadline.getTime() - b.finalDeadline.getTime();
     const groups = [
@@ -192,10 +231,11 @@ export async function GET(request: NextRequest) {
     const sections = groups.map(({ heading, items }) =>
       `<h2 style="margin:22px 0 10px;font-size:19px;color:#0f172a">${heading}</h2>${items.map(itemHtml).join("")}`
     ).join("") || `<p>${clearMessage}</p>`;
+    const intro = catchUp ? catchUpMessage : `Here is your Monday Rack & Frame fixture update for the week beginning ${displayWeek(weekStart)}.`;
     const textLines = [
       `Hi ${playerName.split(/\s+/)[0]},`,
       "",
-      `Here is your Monday Rack & Frame fixture update for the week beginning ${displayWeek(weekStart)}. All times are UK time.`,
+      `${intro} All times are UK time.`,
       "",
       ...groups.flatMap(({ heading, items }) => [heading, ...items.flatMap((item) => [
         `${item.competitionName} — vs ${item.opponentName} — week beginning ${displayWeek(item.weekBeginning)} — final playing deadline ${displayDeadline(item.finalDeadline)}. ${itemStatus(item)}`, item.fixtureUrl,
@@ -205,20 +245,23 @@ export async function GET(request: NextRequest) {
       "Rack & Frame Club",
     ];
     const html = brandedEmail({
-      eyebrow: "Monday fixture update",
+      eyebrow: catchUp ? "Masters catch-up" : "Monday fixture update",
       title: "Your fixtures and outstanding matches",
-      intro: `Hi ${playerName.split(/\s+/)[0]}, here’s your fixture update for the week beginning ${displayWeek(weekStart)}. All times are UK time.`,
+      intro: `Hi ${playerName.split(/\s+/)[0]}, ${intro} All times are UK time.`,
       bodyHtml: sections,
       primaryButton: { label: "Open My Fixtures", url: `${siteUrl}/my-fixtures` },
-      footerNote: "This is an automated weekly update from Rack & Frame Club. Replies are not monitored.",
+      footerNote: "This update is from Rack & Frame Club. Replies are not monitored.",
     });
     try {
-      const result = await sendEmail({ to: email, subject: `Your Rack & Frame fixture update — ${displayWeek(weekStart)}`, text: textLines.join("\n"), html, replyTo: null });
+      if (catchUp) await new Promise((resolve) => setTimeout(resolve, 600));
+      const result = await sendEmail({ to: email, subject: catchUp ? "Masters Pool & Snooker — fixture catch-up by Sunday 13 December" : `Your Rack & Frame fixture update — ${displayWeek(weekStart)}`, text: textLines.join("\n"), html, replyTo: null, idempotencyKey: catchUp ? `${auditAction}/${playerId}` : undefined });
       sent += 1;
-      await client.from("audit_logs").insert({ actor_user_id: null, actor_email: null, actor_role: "system", action: "fixture_weekly_digest_sent", entity_type: "player", entity_id: playerId, summary: `Monday fixture digest sent to ${email}.`, meta: { recipient: email, week_start: weekStart, upcoming_count: upcoming.length, outstanding_count: outstanding.length, review_count: awaitingReview.length, provider: result.provider, message_id: result.messageId } });
+      const audit = await client.from("audit_logs").insert({ actor_user_id: catchUp?.userId ?? null, actor_email: catchUp?.email ?? null, actor_role: catchUp ? "super" : "system", action: `${auditAction}_sent`, entity_type: "player", entity_id: playerId, summary: `${catchUp ? "Masters catch-up email" : "Monday fixture digest"} sent to ${email}.`, meta: { recipient: email, week_start: weekStart, upcoming_count: upcoming.length, outstanding_count: outstanding.length, review_count: awaitingReview.length, provider: result.provider, message_id: result.messageId } });
+      if (audit.error) auditFailures += 1;
     } catch (error) {
-      await client.from("audit_logs").insert({ actor_user_id: null, actor_email: null, actor_role: "system", action: "fixture_weekly_digest_failed", entity_type: "player", entity_id: playerId, summary: `Monday fixture digest to ${email} failed.`, meta: { recipient: email, week_start: weekStart, error: error instanceof Error ? error.message : "Email failed." } });
+      failed += 1;
+      await client.from("audit_logs").insert({ actor_user_id: null, actor_email: null, actor_role: "system", action: `${auditAction}_failed`, entity_type: "player", entity_id: playerId, summary: `Fixture email to ${email} failed.`, meta: { recipient: email, week_start: weekStart, error: error instanceof Error ? error.message : "Email failed." } });
     }
   }
-  return NextResponse.json({ ok: true, sent, skipped, weekStart, windowEnd });
+  return NextResponse.json({ ok: true, sent, skipped, failed, ready, noEmail, alreadySent: alreadySent.size, totalPlayers: playerIds.length, auditFailures, weekStart, windowEnd });
 }

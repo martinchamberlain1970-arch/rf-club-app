@@ -112,6 +112,34 @@ export default function OutstandingFixturesPage() {
   const [exceptionBusy, setExceptionBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const [catchUpBusy, setCatchUpBusy] = useState(false);
+  const [catchUpPreview, setCatchUpPreview] = useState<{ ready: number; noEmail: number; alreadySent: number; totalPlayers: number } | null>(null);
+  const showCatchUp = admin.isSuper && Date.now() >= Date.parse("2026-12-08T00:00:00Z") && Date.now() < Date.parse("2026-12-14T00:00:00Z");
+
+  async function runMastersCatchUp(action: "preview" | "send") {
+    setCatchUpBusy(true);
+    setNotice(null);
+    try {
+      const token = (await supabase?.auth.getSession())?.data.session?.access_token;
+      if (!token) throw new Error("Please sign in again.");
+      const response = await fetch("/api/cron/fixture-digests", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "The catch-up email could not be prepared.");
+      if (action === "preview") setCatchUpPreview(result);
+      else {
+        setCatchUpPreview(null);
+        setNotice(`Masters catch-up: ${result.sent} accepted by Resend, ${result.alreadySent} previously sent, ${result.noEmail} without an email, ${result.failed} failed.${result.auditFailures ? ` Audit logging failed for ${result.auditFailures}; check Resend before trying again.` : ""}`);
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The catch-up email could not be processed.");
+    } finally {
+      setCatchUpBusy(false);
+    }
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -451,6 +479,16 @@ export default function OutstandingFixturesPage() {
 
           {canManage ? (
             <>
+              {showCatchUp ? <section className="rounded-2xl border border-sky-300 bg-sky-50 p-4">
+                <h2 className="font-bold text-sky-950">One-off Masters catch-up email</h2>
+                <p className="mt-1 text-sm text-sky-900">Personal fixture updates for current Pool and Snooker entrants. Sunday 13 December is a catch-up target; fixture deadlines are unchanged.</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={catchUpBusy} onClick={() => void runMastersCatchUp("preview")} className="rounded-lg border border-sky-400 bg-white px-3 py-2 text-sm font-bold text-sky-950">Preview catch-up recipients</button>
+                  {catchUpPreview ? <><p className="text-sm text-sky-950">{catchUpPreview.ready} ready of {catchUpPreview.totalPlayers} players · {catchUpPreview.noEmail} without an email · {catchUpPreview.alreadySent} previously sent</p>
+                    <button type="button" disabled={catchUpBusy || catchUpPreview.ready === 0} onClick={() => void runMastersCatchUp("send")} className="rounded-lg bg-sky-800 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Send one-off Masters catch-up email</button>
+                  </> : null}
+                </div>
+              </section> : null}
               <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Still to play</p><p className="mt-1 text-3xl font-black text-slate-950">{outstanding.length}</p></div>
                 <button type="button" onClick={() => setStatusFilter("decision_due")} className="rounded-2xl border border-red-300 bg-red-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-red-700">Ready to review for void</p><p className="mt-1 text-3xl font-black text-red-950">{decisionDueCount}</p><p className="mt-1 text-xs font-semibold text-red-800">Final deadline passed · no pending request</p></button>
