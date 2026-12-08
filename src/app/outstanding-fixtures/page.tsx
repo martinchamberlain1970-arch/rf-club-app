@@ -131,7 +131,7 @@ export default function OutstandingFixturesPage() {
         client.from("matches").select("id,competition_id,player1_id,player2_id,scheduled_for,status,round_no,match_no").eq("is_archived", false).in("status", ["pending", "in_progress"]),
         client.from("players").select("id,display_name,full_name").eq("is_archived", false),
         client.from("league_reschedule_requests").select("id,match_id,competition_id,requester_player_id,original_scheduled_for,requested_scheduled_for,status,note,reviewed_at,created_at").order("created_at", { ascending: true }),
-        client.from("result_submissions").select("match_id").eq("status", "pending"),
+        client.from("result_submissions").select("match_id").in("status", ["pending", "approved"]),
         client.from("league_fixture_deadline_exceptions").select("match_id,extended_until,reason,is_active").eq("is_active", true),
       ]);
       if (cancelled) return;
@@ -161,7 +161,7 @@ export default function OutstandingFixturesPage() {
   const latestRescheduleByMatch = useMemo(() => {
     const map = new Map<string, RescheduleRow>();
     for (const request of reschedules) {
-      if (request.status !== "rejected") map.set(request.match_id, request);
+      if (request.status === "pending" || (request.status === "approved" && map.get(request.match_id)?.status !== "pending")) map.set(request.match_id, request);
     }
     return map;
   }, [reschedules]);
@@ -205,7 +205,7 @@ export default function OutstandingFixturesPage() {
         awardAt,
         reschedule,
         overdue,
-        decisionDue: awardAt.getTime() < now.getTime(),
+        decisionDue: awardAt.getTime() < now.getTime() && reschedule?.status !== "pending",
         graceApplied: hasLeagueFixtureTransitionGrace(deadlineScheduledFor, competition.name),
         deadlineException: deadlineExceptionRowByMatch.get(match.id) ?? null,
       }];
@@ -453,7 +453,7 @@ export default function OutstandingFixturesPage() {
             <>
               <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Still to play</p><p className="mt-1 text-3xl font-black text-slate-950">{outstanding.length}</p></div>
-                <button type="button" onClick={() => setStatusFilter("decision_due")} className="rounded-2xl border border-red-300 bg-red-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-red-700">Decision due</p><p className="mt-1 text-3xl font-black text-red-950">{decisionDueCount}</p><p className="mt-1 text-xs font-semibold text-red-800">Review or award now</p></button>
+                <button type="button" onClick={() => setStatusFilter("decision_due")} className="rounded-2xl border border-red-300 bg-red-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-red-700">Ready to review for void</p><p className="mt-1 text-3xl font-black text-red-950">{decisionDueCount}</p><p className="mt-1 text-xs font-semibold text-red-800">Final deadline passed · no pending request</p></button>
                 <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-rose-700">Overdue · no move agreed</p><p className="mt-1 text-3xl font-black text-rose-950">{overdueUnarrangedCount}</p></div>
                 <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-violet-700">Move awaiting approval</p><p className="mt-1 text-3xl font-black text-violet-950">{awaitingRescheduleCount}</p></div>
                 <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Rescheduled</p><p className="mt-1 text-3xl font-black text-amber-950">{rescheduledCount}</p></div>

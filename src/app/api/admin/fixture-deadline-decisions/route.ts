@@ -45,13 +45,15 @@ export async function GET(request: NextRequest) {
   });
   if (!due.length) return NextResponse.json({ fixtures: [] });
   const matchIds = due.map((match) => match.id);
-  const [submissionsResult, eventsResult, playersResult] = await Promise.all([
+  const [submissionsResult, eventsResult, playersResult, pendingReschedules] = await Promise.all([
     auth.client.from("result_submissions").select("match_id").in("match_id", matchIds).in("status", ["pending", "approved"]),
     auth.client.from("audit_logs").select("entity_id,action,created_at").eq("entity_type", "match").in("entity_id", matchIds).in("action", ["fixture_deadline_walkover_awarded", "fixture_deadline_voided"]),
     auth.client.from("players").select("id,display_name,full_name").in("id", [...new Set(due.flatMap((match) => [match.player1_id, match.player2_id]).filter(Boolean) as string[])]),
+    auth.client.from("league_reschedule_requests").select("match_id").in("match_id", matchIds).eq("status", "pending"),
   ]);
-  if (submissionsResult.error || eventsResult.error || playersResult.error) return NextResponse.json({ error: submissionsResult.error?.message || eventsResult.error?.message || playersResult.error?.message }, { status: 400 });
-  const protectedMatches = new Set((submissionsResult.data ?? []).map((row) => String(row.match_id)));
+  const queryError = submissionsResult.error || eventsResult.error || playersResult.error || pendingReschedules.error;
+  if (queryError) return NextResponse.json({ error: queryError.message }, { status: 400 });
+  const protectedMatches = new Set([...(submissionsResult.data ?? []), ...(pendingReschedules.data ?? [])].map((row) => String(row.match_id)));
   const closedMatches = new Set((eventsResult.data ?? []).filter((row) => ["fixture_deadline_walkover_awarded", "fixture_deadline_voided"].includes(row.action)).map((row) => String(row.entity_id)));
   const names = new Map((playersResult.data ?? []).map((player) => [player.id, player.full_name?.trim() || player.display_name]));
   return NextResponse.json({ fixtures: due.filter((match) => !protectedMatches.has(match.id) && !closedMatches.has(match.id)).map((match) => ({
