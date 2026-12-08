@@ -115,6 +115,19 @@ export function getLeagueFixtureEffectiveFinalDeadline(
   return exceptionDeadline > normalDeadline ? exceptionDeadline : normalDeadline;
 }
 
+export function getLeagueFixturePlayingDates(originalWeek: string | null | undefined, competitionName?: string | null, exceptionUntil?: string | null) {
+  if (!originalWeek || !/^\d{4}-\d{2}-\d{2}/.test(originalWeek)) return null;
+  const closesAt = getLeagueFixtureEffectiveFinalDeadline(originalWeek, competitionName, exceptionUntil);
+  if (!closesAt) return null;
+  const [year, month, day] = originalWeek.slice(0, 10).split("-").map(Number);
+  const dateAt = (offset: number) => new Date(Date.UTC(year, month - 1, day + offset, 12)).toISOString().slice(0, 10);
+  const weeks = ["Week before", "Original due week", "One week after", "Two weeks after"].map((label, index) => {
+    const start = (index - 1) * 7;
+    return { label, from: dateAt(start), to: dateAt(start + 6) };
+  });
+  return { weeks, closesAt: closesAt.toISOString() };
+}
+
 /** Legacy claim-window helper retained for existing recorded deadline cases. */
 export function getLeagueFixtureClaimWindowOpens(scheduledFor: string | null | undefined, competitionName?: string | null) {
   const finalDeadline = getLeagueFixtureFinalDeadline(scheduledFor, competitionName);

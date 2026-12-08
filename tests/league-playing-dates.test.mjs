@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+function load(path, imports = {}) {
+  const text = readFileSync(new URL(path, import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(text, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } });
+  const exports = {};
+  runInNewContext(outputText, { exports, require: (name) => imports[name] });
+  return exports;
+}
+
+const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap } = load("../src/lib/league-deadline.ts", {
+  "@/lib/legion-masters": load("../src/lib/legion-masters.ts"),
+});
+const pool = "Greenhithe Legion Masters Pool 2026";
+
+test("four playing weeks are tied to the first approved move's original week", () => {
+  const anchor = buildLeagueFixtureAnchorMap([
+    { match_id: "fixture", original_scheduled_for: "2026-11-30", created_at: "2026-11-24" },
+    { match_id: "fixture", original_scheduled_for: "2026-11-23", created_at: "2026-11-20" },
+  ]).get("fixture");
+  const dates = getLeagueFixturePlayingDates(anchor, pool);
+  assert.deepEqual(Array.from(dates.weeks, ({ from, to }) => [from, to]), [
+    ["2026-11-16", "2026-11-22"], ["2026-11-23", "2026-11-29"],
+    ["2026-11-30", "2026-12-06"], ["2026-12-07", "2026-12-13"],
+  ]);
+  assert.equal(dates.closesAt, "2026-12-13T22:30:00.000Z");
+});
+
+test("an approved exception changes the final deadline, not the four standard weeks", () => {
+  const dates = getLeagueFixturePlayingDates("2026-12-21", pool, "2027-01-17");
+  assert.equal(dates.weeks[3].to, "2027-01-10");
+  assert.equal(dates.closesAt, "2027-01-17T22:30:00.000Z");
+  assert.equal(getLeagueFixturePlayingDates(null, pool, "2027-01-17"), null);
+});

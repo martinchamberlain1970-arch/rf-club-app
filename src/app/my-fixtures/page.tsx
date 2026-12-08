@@ -11,6 +11,7 @@ import { isLegionMastersLeague } from "@/lib/legion-masters";
 import { formatMatchHandicapStart } from "@/lib/match-handicap";
 import { getCalendarCurrentLeagueWeek } from "@/lib/league-current-week";
 import LeaguePlayerSummaryModal from "@/components/LeaguePlayerSummaryModal";
+import FixturePlayingDates, { type FixturePlayingDatesData } from "@/components/FixturePlayingDates";
 
 type WeekFilter = "last" | "this" | "next";
 type FixtureView = "weekly" | "all" | "results" | "weekly-results" | "tables";
@@ -53,7 +54,7 @@ type PlayerRow = {
 
 type FrameRow = { match_id: string; winner_player_id: string | null };
 type LeagueTableRow = { playerId: string; playerName: string; played: number; won: number; lost: number; voided: number; points: number; pointsFor: number; pointsAgainst: number; pointsDifference: number };
-type LeagueFixture = { id: string; sourceMatchId: string; week: number; originalWeek: number; matchNo: number; bestOf: number; status: string; scheduledFor: string | null; player1Id: string | null; player2Id: string | null; player1: string; player2: string; openingBreaker: string | null; team1HandicapStart: number; team2HandicapStart: number; score: { player1: number; player2: number; void: boolean } | null; isReschedulePlaceholder: boolean; rescheduledFrom: string | null; rescheduledTo: string | null; voidedByWithdrawal?: boolean };
+type LeagueFixture = { id: string; sourceMatchId: string; week: number; originalWeek: number; matchNo: number; bestOf: number; status: string; scheduledFor: string | null; player1Id: string | null; player2Id: string | null; player1: string; player2: string; openingBreaker: string | null; team1HandicapStart: number; team2HandicapStart: number; score: { player1: number; player2: number; void: boolean } | null; isReschedulePlaceholder: boolean; rescheduledFrom: string | null; rescheduledTo: string | null; voidedByWithdrawal?: boolean; playingDates?: FixturePlayingDatesData | null };
 type LeagueData = { competition: CompetitionRow; fixtures: LeagueFixture[]; withdrawalResults?: LeagueFixture[]; table: LeagueTableRow[]; updatedAt: string };
 
 function startOfWeek(date: Date) {
@@ -262,6 +263,7 @@ export default function MyFixturesPage() {
           scoreLabel: !isBye && match.status === "complete" ? (!match.winner_player_id ? "VOID" : onTeamOne ? `${teamOneScore} – ${teamTwoScore}` : `${teamTwoScore} – ${teamOneScore}`) : null,
           displayScheduledFor: publishedFixture?.rescheduledTo ?? match.scheduled_for,
           displayWeek: publishedFixture?.week ?? match.round_no ?? 1,
+          playingDates: publishedFixture?.playingDates ?? null,
           isBye,
           isReschedulePlaceholder: false,
           rescheduledFrom: publishedFixture?.rescheduledFrom ?? null,
@@ -279,6 +281,7 @@ export default function MyFixturesPage() {
             displayScheduledFor: activeRow.rescheduledFrom,
             displayWeek: publishedFixture?.originalWeek ?? match.round_no ?? 1,
             isReschedulePlaceholder: true,
+            playingDates: null,
             scoreLabel: null,
             booking: null,
           },
@@ -331,7 +334,7 @@ export default function MyFixturesPage() {
 
   const renderFixtureCards = (rows: typeof allFixtureRows, emptyMessage: string) => rows.length ? (
     <section className="space-y-3">
-      {rows.map(({ match, competition, myLabel, opponentLabel, scoreLabel, displayScheduledFor, displayWeek, isBye, isReschedulePlaceholder, rescheduledFrom, rescheduledTo, booking, handicapLabel }) => {
+      {rows.map(({ match, competition, myLabel, opponentLabel, scoreLabel, displayScheduledFor, displayWeek, playingDates, isBye, isReschedulePlaceholder, rescheduledFrom, rescheduledTo, booking, handicapLabel }) => {
         const canOfferReschedule = Boolean(
           !isReschedulePlaceholder &&
           !isBye &&
@@ -364,8 +367,11 @@ export default function MyFixturesPage() {
           <div className="mt-2 grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-center text-sm text-slate-800"><span>{myLabel}</span><strong className="min-w-14 rounded-lg bg-slate-900 px-2 py-1.5 text-white">{isBye ? "—" : scoreLabel ?? "v"}</strong><span>{opponentLabel}</span></div>
           <p className="mt-2 text-xs text-slate-500">
             {competition?.competition_format === "league" ? `Week ${displayWeek}` : `Round ${match.round_no ?? 1} · Match ${match.match_no ?? 1}`}
-            {fixtureTimingLabel(displayScheduledFor, competition?.competition_format === "league", match.status === "complete", competition?.name)}
+            {isLegionMastersLeague(competition?.name) && displayScheduledFor
+              ? ` · ${isReschedulePlaceholder || !rescheduledFrom ? "Week beginning" : "Rescheduled week beginning"} ${new Date(`${displayScheduledFor.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" })}`
+              : fixtureTimingLabel(displayScheduledFor, competition?.competition_format === "league", match.status === "complete", competition?.name)}
           </p>
+          {playingDates ? <FixturePlayingDates dates={playingDates} /> : null}
           {isReschedulePlaceholder ? <p className="mt-2 text-sm font-semibold text-amber-900">Rescheduled to {rescheduledTo ? new Date(`${rescheduledTo}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) : "the new fixture week"}. Enter the result against the fixture in its new week.</p> : null}
           {!isReschedulePlaceholder && rescheduledFrom ? <p className="mt-2 text-xs font-semibold text-teal-800">Rescheduled from {new Date(`${rescheduledFrom}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</p> : null}
           {!isBye && match.opening_break_player_id ? <p className="mt-2 text-xs font-semibold text-emerald-700">Opening break: {playerNameById.get(match.opening_break_player_id) ?? "Assigned player"}</p> : null}
@@ -508,6 +514,7 @@ export default function MyFixturesPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Week {fixture.week} · Match {fixture.matchNo}</p><div className="flex items-center gap-2">{fixture.scheduledFor ? <p className="text-xs text-slate-500">{new Date(`${fixture.scheduledFor.slice(0, 10)}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</p> : null}<span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${fixture.isReschedulePlaceholder ? "border-amber-300 bg-amber-100 text-amber-900" : fixture.status === "complete" ? "border-blue-200 bg-blue-50 text-blue-800" : fixture.status === "in_progress" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>{fixture.isReschedulePlaceholder ? "Rescheduled" : fixture.status === "complete" ? "Result" : fixture.status === "in_progress" ? "Live" : "To play"}</span></div></div>
                         <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-center text-sm text-slate-800"><span className="font-semibold">{fixture.player1}</span><strong className={`min-w-16 rounded-lg px-2 py-1.5 ${fixture.score ? "bg-slate-900 text-white" : "border border-slate-300 bg-white text-slate-700"}`}>{fixture.score?.void && !fixture.voidedByWithdrawal ? "VOID" : fixture.score ? `${fixture.score.player1} – ${fixture.score.player2}` : "v"}</strong><span className="font-semibold">{fixture.player2}</span></div>
                         {fixture.voidedByWithdrawal ? <p className="mt-2 text-center text-sm font-bold text-amber-900">Void — player withdrew. Does not count towards the league table.</p> : null}
+                        {fixture.playingDates ? <FixturePlayingDates dates={fixture.playingDates} /> : null}
                         {!fixture.isReschedulePlaceholder && activeLeague.competition.sport_type === "snooker" && activeLeague.competition.handicap_enabled ? <p className="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-center text-sm font-bold text-sky-950">{formatMatchHandicapStart(fixture.player1, fixture.player2, fixture.team1HandicapStart, fixture.team2HandicapStart)}</p> : null}
                         {fixture.isReschedulePlaceholder ? <p className="mt-2 text-center text-sm font-semibold text-amber-900">Rescheduled to {fixture.rescheduledTo ? new Date(`${fixture.rescheduledTo}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) : "the new fixture week"}.</p> : null}
                         {!fixture.isReschedulePlaceholder && fixture.rescheduledFrom ? <p className="mt-2 text-center text-xs font-semibold text-teal-800">Rescheduled from {new Date(`${fixture.rescheduledFrom}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</p> : null}

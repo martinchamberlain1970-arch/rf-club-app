@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixturePlayingDates } from "@/lib/league-deadline";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -51,7 +52,8 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   const withdrawnResults = archivedResults.data ?? [];
   const displayPlayerIds = [...new Set([...playerIds, ...withdrawnResults.flatMap((match) => [match.player1_id, match.player2_id]).filter(Boolean)])];
   const matchIds = [...(matchesResult.data ?? []), ...withdrawnResults].map((match) => match.id);
-  const [playersResult, framesResult, reschedulesResult] = await Promise.all([
+  const isWeeklyMasters = isLegionMastersLeague(competition.name) && competition.league_schedule_mode !== "one_day";
+  const [playersResult, framesResult, reschedulesResult, exceptionsResult] = await Promise.all([
     displayPlayerIds.length
       ? client.from("players").select("id,display_name,full_name").in("id", displayPlayerIds)
       : Promise.resolve({ data: [], error: null }),
@@ -65,6 +67,9 @@ export async function GET(_request: NextRequest, context: RouteContext) {
           .in("match_id", matchIds)
           .eq("status", "approved")
           .order("created_at", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    isWeeklyMasters && matchIds.length
+      ? client.from("league_fixture_deadline_exceptions").select("match_id,extended_until").in("match_id", matchIds).eq("is_active", true)
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (playersResult.error || framesResult.error || reschedulesResult.error) {
@@ -131,6 +136,8 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   const approvedRescheduleByMatch = new Map(
     (reschedulesResult.data ?? []).map((request) => [request.match_id, request])
   );
+  const originalWeekByMatch = buildLeagueFixtureAnchorMap(reschedulesResult.data ?? []);
+  const exceptionByMatch = buildLeagueFixtureDeadlineExceptionMap(exceptionsResult.data ?? []);
   const weekByScheduledDate = new Map<string, number>();
   for (const match of leagueMatches) {
     if (!match.scheduled_for || approvedRescheduleByMatch.has(match.id)) continue;
@@ -161,6 +168,9 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       bestOf: match.best_of,
       status: match.status,
       scheduledFor: reschedule?.requested_scheduled_for ?? match.scheduled_for,
+      playingDates: isWeeklyMasters && !exceptionsResult.error && !isBye && ["pending", "in_progress"].includes(match.status)
+        ? getLeagueFixturePlayingDates(originalWeekByMatch.get(match.id) ?? match.scheduled_for, competition.name, exceptionByMatch.get(match.id))
+        : null,
       player1Id: match.player1_id,
       player2Id: isBye ? null : match.player2_id,
       player1: nameById.get(match.player1_id ?? "") || "TBC",
@@ -185,6 +195,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       id: `${fixture.id}:original`,
       week: fixture.originalWeek,
       status: "rescheduled",
+      playingDates: null,
       scheduledFor: fixture.rescheduledFrom,
       openingBreaker: null,
       score: null,
