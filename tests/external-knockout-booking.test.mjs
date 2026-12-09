@@ -34,14 +34,20 @@ const requestBody = {
   startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
 };
 
-async function submit(overrides = {}, { role = "user", sport = "pool", blocked = false, captain = false, existing = null } = {}) {
+async function submit(overrides = {}, { role = "user", sport = "pool", blocked = false, captain = false, existing = null, hourTables = [], hourBookings = [] } = {}) {
   let saved;
   const status = (data) => ({ data, error: null });
   const client = {
     auth: { getUser: async () => status({ user: { id: "user", email: "player@example.test" } }) },
+    rpc: async (name, args) => { assert.equal(name, "replace_standard_table_booking_hours"); saved = args; return status(null); },
     from(table) {
       let operation = "read";
       const result = () => {
+        if (overrides.action === "set_weekly_availability" || overrides.action === "set_temporary_availability") {
+          if (table === "cue_tables") return status(hourTables);
+          if (table === "table_reservations") return status(hourBookings);
+          if (table === "table_booking_hour_overrides") return status([]);
+        }
         if (table === "table_reservations") {
           if (operation !== "read") return status({ id: "booking" });
           if (existing) return status(existing);
@@ -64,9 +70,10 @@ async function submit(overrides = {}, { role = "user", sport = "pool", blocked =
         if (key === "then") return (resolve) => resolve(table === "app_users" ? status([]) : result());
         if (key === "single" || key === "maybeSingle") return async () => result();
         return (value) => {
-          if (key === "insert" || key === "update") {
+          if (key === "insert" || key === "update" || key === "upsert") {
             operation = key;
             if (table === "table_reservations") saved = value;
+            if (key === "upsert" && table === "table_booking_hour_overrides") saved = value;
           }
           return query;
         };
@@ -134,4 +141,34 @@ test("Masters fixtures retain automatic confirmation", async () => {
   assert.equal(result.code, 200);
   assert.equal(result.body.autoApproved, true);
   assert.equal(result.saved.status, "booked");
+});
+
+const hourTables = [
+  { id: "pool", sport_type: "pool", location_id: "club", name: "Pool Table" },
+  { id: "snooker", sport_type: "snooker", location_id: "club", name: "Snooker Table" },
+];
+const hours = Array.from({ length: 7 }, (_, weekday) => ({ weekday, isClosed: false, opensAt: "13:00", closesAt: "18:00" }));
+
+test("standard hours can target Snooker alone or both tables in one database call", async () => {
+  const action = "set_weekly_availability";
+  const single = await submit({ action, tableId: "snooker", hours }, { role: "owner", hourTables: [hourTables[1]] });
+  assert.equal(single.code, 200);
+  assert.deepEqual(Array.from(single.saved.p_table_ids), ["snooker"]);
+  const both = await submit({ action, tableId: "both", hours }, { role: "owner", hourTables });
+  assert.equal(both.code, 200);
+  assert.deepEqual(Array.from(both.saved.p_table_ids), ["pool", "snooker"]);
+  const clash = await submit({ action, tableId: "both", hours }, {
+    role: "owner", hourTables, hourBookings: [{ table_id: "snooker", starts_at: requestBody.startsAt, ends_at: requestBody.endsAt }],
+  });
+  assert.equal(clash.code, 409);
+  assert.equal(clash.saved, undefined);
+});
+
+test("dated hours apply one complete schedule per table in a single upsert", async () => {
+  const result = await submit({
+    action: "set_temporary_availability", tableId: "both", startsOn: "2026-12-24", endsOn: "2026-12-26", hours,
+  }, { role: "owner", hourTables });
+  assert.equal(result.code, 200);
+  assert.equal(result.saved.length, 14);
+  assert.equal(result.saved.filter((row) => row.table_id === "snooker").length, 7);
 });

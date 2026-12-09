@@ -79,6 +79,21 @@ function londonDateParts(value: Date) {
   };
 }
 
+async function openingHoursTargets(client: NonNullable<Awaited<ReturnType<typeof authorize>>>["client"], tableId: string) {
+  let query = client.from("cue_tables").select("id,name,sport_type,location_id").eq("is_active", true);
+  query = tableId === "both" ? query.in("sport_type", ["pool", "snooker"]) : query.eq("id", tableId);
+  const { data, error } = await query;
+  if (error) return { error: error.message, status: 400 } as const;
+  const tables = data ?? [];
+  if (tableId === "both") {
+    if (tables.length !== 2 || new Set(tables.map((table) => table.sport_type)).size !== 2
+      || tables[0].location_id !== tables[1].location_id) {
+      return { error: "Choose tables individually unless there is one active pool table and one active snooker table at the same club.", status: 409 } as const;
+    }
+  } else if (tables.length !== 1) return { error: "That table is not available.", status: 404 } as const;
+  return { tables, ids: tables.map((table) => String(table.id)) } as const;
+}
+
 function timeMinutes(value: string) {
   const [hour, minute] = value.slice(0, 5).split(":").map(Number);
   return hour * 60 + minute;
@@ -306,36 +321,32 @@ export async function POST(request: NextRequest) {
     if (!tableId || normalizedHours.length !== 7 || new Set(normalizedHours.map((entry) => entry.weekday)).size !== 7 || normalizedHours.some((entry) => entry.weekday < 0 || entry.weekday > 6 || (!entry.isClosed && (!validTime(entry.opensAt ?? "") || !validTime(entry.closesAt ?? "") || timeMinutes(entry.closesAt ?? "") <= timeMinutes(entry.opensAt ?? ""))))) {
       return NextResponse.json({ error: "Enter valid opening hours for every day from Monday to Sunday." }, { status: 400 });
     }
-    const tableResult = await auth.client.from("cue_tables").select("id,name").eq("id", tableId).eq("is_active", true).maybeSingle();
-    if (!tableResult.data) return NextResponse.json({ error: "That table is not available." }, { status: 404 });
+    const targets = await openingHoursTargets(auth.client, tableId);
+    if ("error" in targets) return NextResponse.json({ error: targets.error }, { status: targets.status });
     const now = new Date();
     const today = now.toLocaleDateString("en-CA", { timeZone: "Europe/London" });
     const bookingHorizon = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000);
     const horizonDate = bookingHorizon.toLocaleDateString("en-CA", { timeZone: "Europe/London" });
     const [reservationsResult, overridesResult] = await Promise.all([
-      auth.client.from("table_reservations").select("starts_at,ends_at").eq("table_id", tableId).eq("status", "booked").gte("ends_at", now.toISOString()).lte("starts_at", bookingHorizon.toISOString()),
-      auth.client.from("table_booking_hour_overrides").select("starts_on,ends_on").eq("table_id", tableId).gte("ends_on", today).lte("starts_on", horizonDate),
+      auth.client.from("table_reservations").select("table_id,starts_at,ends_at").in("table_id", targets.ids).eq("status", "booked").gte("ends_at", now.toISOString()).lte("starts_at", bookingHorizon.toISOString()),
+      auth.client.from("table_booking_hour_overrides").select("table_id,starts_on,ends_on").in("table_id", targets.ids).gte("ends_on", today).lte("starts_on", horizonDate),
     ]);
     if (reservationsResult.error) return NextResponse.json({ error: reservationsResult.error.message }, { status: 400 });
     if (overridesResult.error && !missingTemporaryHoursTable(overridesResult.error)) return NextResponse.json({ error: overridesResult.error.message }, { status: 400 });
     const datedPeriods = missingTemporaryHoursTable(overridesResult.error) ? [] : overridesResult.data ?? [];
     const affected = (reservationsResult.data ?? []).filter((reservation) => {
       const start = londonDateParts(new Date(reservation.starts_at));
-      if (datedPeriods.some((period) => period.starts_on <= start.date && period.ends_on >= start.date)) return false;
+      if (datedPeriods.some((period) => period.table_id === reservation.table_id && period.starts_on <= start.date && period.ends_on >= start.date)) return false;
       const end = londonDateParts(new Date(reservation.ends_at));
       const rule = normalizedHours.find((entry) => entry.weekday === start.weekday);
       return !rule || rule.isClosed || start.date !== end.date || start.minutes < timeMinutes(rule.opensAt ?? "00:00") || end.minutes > timeMinutes(rule.closesAt ?? "00:00");
     });
     if (affected.length) return NextResponse.json({ error: `These standard hours would put ${affected.length} existing reservation${affected.length === 1 ? "" : "s"} outside opening hours. Move or cancel them first.` }, { status: 409 });
 
-    const deleteResult = await auth.client.from("table_booking_hours").delete().eq("table_id", tableId);
-    if (deleteResult.error) return NextResponse.json({ error: deleteResult.error.message }, { status: 400 });
-    const openHours = normalizedHours.filter((entry) => !entry.isClosed).map((entry) => ({ table_id: tableId, weekday: entry.weekday, opens_at: entry.opensAt, closes_at: entry.closesAt, updated_at: new Date().toISOString() }));
-    if (openHours.length) {
-      const insertResult = await auth.client.from("table_booking_hours").insert(openHours);
-      if (insertResult.error) return NextResponse.json({ error: insertResult.error.message }, { status: 400 });
-    }
-    await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "standard_table_availability_updated", entity_type: "cue_table", entity_id: tableId, summary: `Standard Monday-to-Sunday opening hours updated for ${tableResult.data.name}.`, meta: { hours: normalizedHours } });
+    const openHours = normalizedHours.filter((entry) => !entry.isClosed).map((entry) => ({ weekday: entry.weekday, opens_at: entry.opensAt, closes_at: entry.closesAt }));
+    const update = await auth.client.rpc("replace_standard_table_booking_hours", { p_table_ids: targets.ids, p_open_hours: openHours });
+    if (update.error) return NextResponse.json({ error: update.error.message }, { status: 400 });
+    await auth.client.from("audit_logs").insert(targets.tables.map((table) => ({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "standard_table_availability_updated", entity_type: "cue_table", entity_id: table.id, summary: `Standard Monday-to-Sunday opening hours updated for ${table.name}.`, meta: { hours: normalizedHours } })));
     return NextResponse.json({ ok: true });
   }
 
@@ -361,9 +372,9 @@ export async function POST(request: NextRequest) {
     if (new Set(normalizedHours.map((entry) => entry.weekday)).size !== 7 || normalizedHours.some((entry) => entry.weekday < 0 || entry.weekday > 6 || (!entry.isClosed && (!validTime(entry.opensAt ?? "") || !validTime(entry.closesAt ?? "") || timeMinutes(entry.closesAt ?? "") <= timeMinutes(entry.opensAt ?? ""))))) {
       return NextResponse.json({ error: "Check the Monday-to-Sunday opening and closing times." }, { status: 400 });
     }
-    const tableResult = await auth.client.from("cue_tables").select("id,name").eq("id", tableId).eq("is_active", true).maybeSingle();
-    if (!tableResult.data) return NextResponse.json({ error: "That table is not available." }, { status: 404 });
-    const overlapResult = await auth.client.from("table_booking_hour_overrides").select("id,starts_on,ends_on").eq("table_id", tableId).lte("starts_on", endsOn).gte("ends_on", startsOn);
+    const targets = await openingHoursTargets(auth.client, tableId);
+    if ("error" in targets) return NextResponse.json({ error: targets.error }, { status: targets.status });
+    const overlapResult = await auth.client.from("table_booking_hour_overrides").select("id,starts_on,ends_on").in("table_id", targets.ids).lte("starts_on", endsOn).gte("ends_on", startsOn);
     if (overlapResult.error) return NextResponse.json({ error: missingTemporaryHoursTable(overlapResult.error) ? "Run the temporary opening-hours database migration first." : overlapResult.error.message }, { status: 400 });
     const conflictingPeriod = (overlapResult.data ?? []).find((entry) => entry.starts_on !== startsOn || entry.ends_on !== endsOn);
     if (conflictingPeriod) return NextResponse.json({ error: `These dates overlap another temporary schedule (${conflictingPeriod.starts_on} to ${conflictingPeriod.ends_on}). Edit or remove that schedule first.` }, { status: 409 });
@@ -371,7 +382,7 @@ export async function POST(request: NextRequest) {
     const reservationsResult = await auth.client
       .from("table_reservations")
       .select("starts_at,ends_at")
-      .eq("table_id", tableId)
+      .in("table_id", targets.ids)
       .eq("status", "booked")
       .gte("ends_at", `${startsOn}T00:00:00Z`)
       .lte("starts_at", `${endsOn}T23:59:59Z`);
@@ -385,10 +396,8 @@ export async function POST(request: NextRequest) {
     });
     if (affected.length) return NextResponse.json({ error: `This schedule would put ${affected.length} existing reservation${affected.length === 1 ? "" : "s"} outside the opening hours. Move or cancel them first.` }, { status: 409 });
 
-    const deleteResult = await auth.client.from("table_booking_hour_overrides").delete().eq("table_id", tableId).eq("starts_on", startsOn).eq("ends_on", endsOn);
-    if (deleteResult.error) return NextResponse.json({ error: deleteResult.error.message }, { status: 400 });
-    const insertResult = await auth.client.from("table_booking_hour_overrides").insert(normalizedHours.map((entry) => ({
-      table_id: tableId,
+    const insertResult = await auth.client.from("table_booking_hour_overrides").upsert(targets.ids.flatMap((id) => normalizedHours.map((entry) => ({
+      table_id: id,
       starts_on: startsOn,
       ends_on: endsOn,
       weekday: entry.weekday,
@@ -397,9 +406,9 @@ export async function POST(request: NextRequest) {
       closes_at: entry.closesAt,
       created_by_user_id: auth.user.id,
       updated_at: new Date().toISOString(),
-    })));
+    }))), { onConflict: "table_id,starts_on,ends_on,weekday" });
     if (insertResult.error) return NextResponse.json({ error: insertResult.error.message }, { status: 400 });
-    await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "temporary_table_availability_updated", entity_type: "cue_table", entity_id: tableId, summary: `Temporary opening hours set for ${tableResult.data.name}, ${startsOn} to ${endsOn}.`, meta: { starts_on: startsOn, ends_on: endsOn, hours: normalizedHours } });
+    await auth.client.from("audit_logs").insert(targets.tables.map((table) => ({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "temporary_table_availability_updated", entity_type: "cue_table", entity_id: table.id, summary: `Temporary opening hours set for ${table.name}, ${startsOn} to ${endsOn}.`, meta: { starts_on: startsOn, ends_on: endsOn, hours: normalizedHours } })));
     return NextResponse.json({ ok: true });
   }
 
