@@ -52,14 +52,24 @@ const systemToolLinks = [
   { href: "/usage", title: "Accounts & Activity", desc: "See registrations, login activity, and what each person uses." },
 ] as const;
 
-type PriorityTone = "teal" | "emerald" | "indigo" | "amber" | "violet";
+type PriorityTone = "teal" | "emerald" | "indigo" | "amber" | "violet" | "rose";
+type QueueCount = number | null | undefined;
 type PriorityCard = {
   href: string;
   title: string;
-  value: number;
+  value: QueueCount;
   tone: PriorityTone;
   detail: string;
 };
+const managerQueues = [
+  { key: "deadlines", href: "/outstanding-fixtures?status=decision_due", title: "Fixture decisions", tone: "rose", detail: "Final deadline passed. Review the fixture before deciding whether to void it." },
+  { key: "results", href: "/results", title: "Results to review", tone: "emerald", detail: "Submitted scores awaiting approval or correction." },
+  { key: "reschedules", href: "/reschedules", title: "Reschedule requests", tone: "violet", detail: "Requests waiting for you to approve or decline a new playing week." },
+  { key: "bookings", href: "/table-bookings?view=manage#booking-requests", title: "Table booking requests", tone: "teal", detail: "Upcoming bookings that still need approval." },
+  { key: "accounts", href: "/players", title: "Account & profile requests", tone: "amber", detail: "Pending account access, player profile and venue requests." },
+] as const;
+type ManagerQueue = typeof managerQueues[number]["key"];
+type ManagerCounts = Partial<Record<ManagerQueue, number | null>>;
 type DashboardLink = { href: string; title: string; desc: string };
 const playerExperienceLinks = [
   { href: "/my-fixtures", title: "My Fixtures", desc: "Current and outstanding fixtures, results and tables.", symbol: "PLAY" },
@@ -101,6 +111,7 @@ export default function HomePage() {
   const [resultsQueueCount, setResultsQueueCount] = useState<number | null>(null);
   const [pendingRequestsCount, setPendingRequestsCount] = useState<number | null>(null);
   const [pendingResultSubmissionsCount, setPendingResultSubmissionsCount] = useState<number>(0);
+  const [managerCounts, setManagerCounts] = useState<ManagerCounts>({});
   const [experienceMode, setExperienceMode] = useExperienceMode();
   const [showProfilePrompt, setShowProfilePrompt] = useState(false);
   const [confirmState, setConfirmState] = useState<{
@@ -175,29 +186,9 @@ export default function HomePage() {
   const actionLinkClass = "mt-2 inline-flex items-center rounded-full border border-teal-700 bg-teal-700 px-3 py-1 text-sm font-medium text-white transition hover:bg-teal-800";
   const priorityCards = useMemo<PriorityCard[]>(() => {
     if (admin.isSuper) {
-      return [
-        {
-          href: "/results",
-          title: "Results Queue",
-          value: resultsQueueCount ?? 0,
-          tone: "emerald",
-          detail: "Pending club result approvals and corrections needing attention.",
-        },
-        {
-          href: "/signup-requests",
-          title: "Governance Requests",
-          value: pendingRequestsCount ?? 0,
-          tone: "amber",
-          detail: "Access, profile, child, and other queued requests for review.",
-        },
-        {
-          href: "/rankings",
-          title: "Club Rankings",
-          value: 0,
-          tone: "indigo",
-          detail: "Rack & Frame Elo rankings, kept separate from the league system.",
-        },
-      ];
+      const order = (value: QueueCount) => (value ?? 0) > 0 ? 0 : value === 0 ? 2 : 1;
+      return managerQueues.map((queue) => ({ ...queue, value: managerCounts[queue.key] }))
+        .sort((a, b) => order(a.value) - order(b.value));
     }
     if (admin.isAdmin) {
       return [
@@ -247,12 +238,13 @@ export default function HomePage() {
         detail: "Jump straight to the dedicated club snooker break table.",
       },
     ];
-  }, [admin.isAdmin, admin.isSuper, openEventsCount, pendingRequestsCount, resultsQueueCount]);
+  }, [admin.isAdmin, admin.isSuper, managerCounts, openEventsCount, pendingRequestsCount, resultsQueueCount]);
   const priorityCardClass = (tone: PriorityTone) => {
     if (tone === "teal") return "border-teal-200 bg-gradient-to-br from-teal-50 to-white";
     if (tone === "emerald") return "border-emerald-200 bg-gradient-to-br from-emerald-50 to-white";
     if (tone === "indigo") return "border-indigo-200 bg-gradient-to-br from-indigo-50 to-white";
     if (tone === "amber") return "border-amber-200 bg-gradient-to-br from-amber-50 to-white";
+    if (tone === "rose") return "border-rose-300 bg-gradient-to-br from-rose-50 to-white";
     return "border-violet-200 bg-gradient-to-br from-violet-50 to-white";
   };
   const priorityValueClass = (tone: PriorityTone) => {
@@ -260,6 +252,7 @@ export default function HomePage() {
     if (tone === "emerald") return "text-emerald-700";
     if (tone === "indigo") return "text-indigo-700";
     if (tone === "amber") return "text-amber-700";
+    if (tone === "rose") return "text-rose-700";
     return "text-violet-700";
   };
 
@@ -346,6 +339,52 @@ export default function HomePage() {
   }, [router]);
 
   useEffect(() => {
+    if (!isManageMode || !admin.isSuper || !admin.userId || admin.loading) return;
+    const client = supabase;
+    const controller = new AbortController();
+    const capture = async (key: ManagerQueue, load: () => PromiseLike<number | null>) => {
+      let value: number | null = null;
+      try { value = await load(); } catch { /* Show the queue link even when its count is unavailable. */ }
+      if (!controller.signal.aborted) setManagerCounts((counts) => ({ ...counts, [key]: value }));
+    };
+    if (!client) {
+      for (const { key } of managerQueues) void capture(key, async () => null);
+      return () => controller.abort();
+    }
+    const pendingCount = async (table: string) => {
+      const { count, error } = await client.from(table).select("id", { count: "exact", head: true }).eq("status", "pending");
+      return error ? null : count;
+    };
+    void capture("results", () => pendingCount("result_submissions"));
+    void capture("reschedules", () => pendingCount("league_reschedule_requests"));
+    void capture("accounts", async () => {
+      const counts = await Promise.all([
+        "player_claim_requests", "player_update_requests", "premium_requests", "admin_requests",
+        "location_requests", "profile_merge_requests", "player_deletion_requests",
+      ].map(pendingCount));
+      return counts.every((count) => count !== null) ? counts.reduce((sum, count) => sum + count, 0) : null;
+    });
+    void capture("bookings", async () => {
+      const now = new Date();
+      const { count, error } = await client.from("table_reservations").select("id", { count: "exact", head: true })
+        .eq("status", "pending").gt("ends_at", now.toISOString())
+        .lte("starts_at", new Date(now.getTime() + 400 * 86_400_000).toISOString());
+      return error ? null : count;
+    });
+    void capture("deadlines", async () => {
+      const token = (await client.auth.getSession()).data.session?.access_token;
+      if (!token) return null;
+      const response = await fetch("/api/admin/fixture-deadline-decisions", {
+        headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const { fixtures } = await response.json();
+      return Array.isArray(fixtures) ? fixtures.length : null;
+    });
+    return () => controller.abort();
+  }, [admin.isSuper, admin.loading, admin.userId, isManageMode]);
+
+  useEffect(() => {
     const run = async () => {
       const client = supabase;
       if (!client) return;
@@ -418,7 +457,7 @@ export default function HomePage() {
         .eq("is_completed", false);
       setOpenEventsCount(openCount ?? 0);
 
-      if (admin.isAdmin || admin.isSuper) {
+      if (admin.isAdmin && !admin.isSuper) {
         const { count: resultsCount } = await client
           .from("result_submissions")
           .select("id", { count: "exact", head: true })
@@ -429,17 +468,7 @@ export default function HomePage() {
       }
 
       if (admin.isSuper) {
-        const tables = [
-          "player_claim_requests",
-          "player_update_requests",
-          "premium_requests",
-          "admin_requests",
-          "location_requests",
-          "profile_merge_requests",
-          "player_deletion_requests",
-        ];
-        const counts = await Promise.all(tables.map((table) => client.from(table).select("id", { count: "exact", head: true }).eq("status", "pending")));
-        setPendingRequestsCount(counts.reduce((sum, result) => sum + (result.count ?? 0), 0));
+        setPendingRequestsCount(null);
         setPendingResultSubmissionsCount(0);
         return;
       }
@@ -670,6 +699,30 @@ export default function HomePage() {
               {completionMessage}
             </section>
           ) : null}
+          {isManageMode ? <section className={subtleCardClass} aria-labelledby="needs-attention-title">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 id="needs-attention-title" className="text-lg font-bold text-slate-950">Needs attention</h2>
+                <p className="text-sm text-slate-600">Open a queue to review what’s waiting.</p>
+              </div>
+              <Link href="/outstanding-fixtures" className="text-sm font-semibold text-teal-800 underline underline-offset-4">View all outstanding fixtures</Link>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3" aria-live="polite">
+              {priorityCards.map((card) => (
+                <Link
+                  key={card.href}
+                  href={card.href}
+                  className={`rounded-xl border p-3 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md sm:p-4 ${card.value === 0 ? "border-slate-200 bg-slate-50" : priorityCardClass(card.tone)}`}
+                >
+                  <p className="text-sm font-bold text-slate-900">{card.title}</p>
+                  <p className={`mt-2 font-bold ${card.value ? `text-2xl leading-none sm:text-3xl ${priorityValueClass(card.tone)}` : "text-sm text-slate-600"}`}>
+                    {card.value === undefined ? "Checking…" : card.value === null ? "Count unavailable" : card.value === 0 ? "None waiting" : card.value}
+                  </p>
+                  <p className="mt-2 hidden text-sm text-slate-700 sm:block">{card.detail}</p>
+                </Link>
+              ))}
+            </div>
+          </section> : null}
           <section className={`${subtleCardClass} ${isManageMode ? "border-slate-700 bg-slate-900 text-white" : "border-emerald-100"}`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -691,7 +744,7 @@ export default function HomePage() {
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
               {!admin.isSuper ? <Link href="/events" className={pillSecondaryClass}>Open events: {openEventsCount ?? "-"}</Link> : null}
-              {(admin.isAdmin || admin.isSuper) ? (
+              {admin.isAdmin && !admin.isSuper ? (
                 <Link href="/results" className={(resultsQueueCount ?? 0) > 0 ? pillPrimaryClass : pillSecondaryClass}>
                   Results: {resultsQueueCount ?? "-"}
                 </Link>
@@ -802,26 +855,6 @@ export default function HomePage() {
               </div>
             </section>
           ) : null}
-
-          {isManageMode ? <section className={subtleCardClass}>
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-base font-bold text-slate-950">Needs attention</h2>
-              <span className="text-xs font-medium text-slate-500">Tap to open</span>
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-2 sm:gap-3">
-              {priorityCards.map((card) => (
-                <Link
-                  key={`${card.href}|${card.title}`}
-                  href={card.href}
-                  className={`rounded-xl border p-2.5 sm:p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${priorityCardClass(card.tone)}`}
-                >
-                  <p className={`text-2xl sm:text-4xl font-black leading-none ${priorityValueClass(card.tone)}`}>{card.value}</p>
-                  <p className="mt-2 text-[10px] font-bold uppercase leading-tight tracking-wide text-slate-700 sm:text-xs">{card.title}</p>
-                  <p className="mt-2 hidden text-sm text-slate-700 sm:block">{card.detail}</p>
-                </Link>
-              ))}
-            </div>
-          </section> : null}
 
           {isManageMode ? <section className={cardBaseClass}>
             <div className="flex items-center justify-between gap-3">

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import RequireAuth from "@/components/RequireAuth";
 import ScreenHeader from "@/components/ScreenHeader";
 import useAdminStatus from "@/components/useAdminStatus";
@@ -94,6 +95,15 @@ function whatsappNumber(value: string) {
 }
 
 export default function OutstandingFixturesPage() {
+  return <Suspense fallback={<p className="p-6 text-slate-600">Loading outstanding fixtures…</p>}><OutstandingFixturesEntry /></Suspense>;
+}
+
+function OutstandingFixturesEntry() {
+  const initialStatus = useSearchParams().get("status") === "decision_due" ? "decision_due" : "all";
+  return <OutstandingFixtures key={initialStatus} initialStatus={initialStatus} />;
+}
+
+function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decision_due" }) {
   const admin = useAdminStatus();
   const canManage = admin.isAdmin || admin.isSuper;
   const [competitions, setCompetitions] = useState<CompetitionRow[]>([]);
@@ -103,7 +113,7 @@ export default function OutstandingFixturesPage() {
   const [submittedMatchIds, setSubmittedMatchIds] = useState<Set<string>>(new Set());
   const [deadlineExceptions, setDeadlineExceptions] = useState<DeadlineExceptionRow[]>([]);
   const [competitionFilter, setCompetitionFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | "decision_due" | "overdue_unarranged" | "awaiting_reschedule" | "rescheduled" | "rescheduled_overdue">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "decision_due" | "overdue_unarranged" | "awaiting_reschedule" | "rescheduled" | "rescheduled_overdue">(initialStatus);
   const [contactsByMatch, setContactsByMatch] = useState<Record<string, FixtureContact[]>>({});
   const [contactLoadingId, setContactLoadingId] = useState<string | null>(null);
   const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
