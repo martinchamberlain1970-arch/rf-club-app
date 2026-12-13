@@ -464,7 +464,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
       setNotice(body.error || "The deadline exception could not be saved.");
       return;
     }
-    setNotice(`Exception saved for ${exceptionFixture.playerOne} vs ${exceptionFixture.playerTwo}. The fixture will not auto-void before the revised deadline.`);
+    setNotice(`Playing exception saved for ${exceptionFixture.playerOne} vs ${exceptionFixture.playerTwo}. The revised deadline is shown on the fixture.`);
     setExceptionFixture(null);
     setExceptionUntil("");
     setExceptionReason("");
@@ -662,7 +662,10 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                           })()}
                           <div className="mt-4 flex flex-wrap gap-2">
                             {decisionDue ? <button type="button" disabled={decisionBusyId === fixture.match.id} onClick={() => void voidExpiredFixture(fixture)} className="rounded-xl bg-red-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-red-800 disabled:opacity-50">{decisionBusyId === fixture.match.id ? "Voiding & emailing…" : "Void fixture — no points"}</button> : null}
-                            {fixture.deadlineException ? <button type="button" disabled={exceptionBusy} onClick={() => void removeDeadlineException(fixture)} className="rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900 disabled:opacity-50">Remove exception</button> : <button type="button" onClick={() => { setExceptionFixture(fixture); setExceptionUntil(""); setExceptionReason(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900">Grant exception</button>}
+                            {admin.isSuper ? <>
+                              <button type="button" onClick={() => { setExceptionFixture(fixture); setExceptionUntil(""); setExceptionReason(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900">{fixture.deadlineException ? "Extend exception" : "Grant exception"}</button>
+                              {fixture.deadlineException ? <button type="button" disabled={exceptionBusy} onClick={() => void removeDeadlineException(fixture)} className="rounded-xl border border-indigo-300 bg-white px-4 py-2 text-sm font-bold text-indigo-900 disabled:opacity-50">Remove exception</button> : null}
+                            </> : null}
                             <Link href={`/matches/${fixture.match.id}`} className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-teal-800">{fixture.overdue ? "Review, reschedule or decide" : "Open fixture"}</Link>
                             {pendingReschedule && admin.isSuper ? <><button type="button" disabled={rescheduleBusyId === fixture.reschedule?.id} onClick={() => void reviewReschedule(fixture, "approved")} className="rounded-xl border border-violet-700 bg-violet-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Approve new week</button><button type="button" disabled={rescheduleBusyId === fixture.reschedule?.id} onClick={() => void reviewReschedule(fixture, "rejected")} className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-900 disabled:opacity-50">Reject request</button></> : null}
                             <button type="button" disabled={reminderBusyId === fixture.match.id || (lastChance && pendingReschedule)} onClick={() => void sendEmailReminders(fixture.match.id, lastChance)} className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-2 text-sm font-bold text-sky-900 disabled:opacity-50">{reminderBusyId === fixture.match.id ? "Sending…" : lastChance ? "Email last-chance reminder" : "Email both players"}</button>

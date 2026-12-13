@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureDeadlineOnDate } from "@/lib/league-deadline";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -16,8 +16,8 @@ async function authorize(request: NextRequest) {
   if (!user) return { error: "Unauthorized.", status: 401 } as const;
   const appUser = await client.from("app_users").select("role").eq("id", user.id).maybeSingle();
   const role = String(appUser.data?.role ?? "");
-  if (!(["owner", "super", "super_user", "admin"].includes(role)) && !(superAdminEmail && user.email?.toLowerCase() === superAdminEmail)) {
-    return { error: "Club Manager access required.", status: 403 } as const;
+  if (!(["owner", "super", "super_user"].includes(role)) && !(superAdminEmail && user.email?.toLowerCase() === superAdminEmail)) {
+    return { error: "Only the Super User can manage playing exceptions.", status: 403 } as const;
   }
   return { client, user, role: role || "owner" } as const;
 }
@@ -32,16 +32,24 @@ export async function POST(request: NextRequest) {
   if (!matchId || !/^\d{4}-\d{2}-\d{2}$/.test(extendedUntil)) return NextResponse.json({ error: "Choose a fixture and a valid exception deadline." }, { status: 400 });
   if (reason.length < 5 || reason.length > 300) return NextResponse.json({ error: "Add a reason between 5 and 300 characters." }, { status: 400 });
 
-  const matchResult = await auth.client.from("matches").select("id,competition_id,scheduled_for,status,competitions(name,competition_format,league_schedule_mode,is_archived,is_completed)").eq("id", matchId).maybeSingle();
+  const matchResult = await auth.client.from("matches").select("id,competition_id,scheduled_for,status,is_archived,competitions(name,competition_format,league_schedule_mode,is_archived,is_completed)").eq("id", matchId).maybeSingle();
   if (matchResult.error) return NextResponse.json({ error: matchResult.error.message }, { status: 400 });
   const match = matchResult.data;
   const competition = Array.isArray(match?.competitions) ? match.competitions[0] : match?.competitions;
-  if (!match || !competition || competition.competition_format !== "league" || competition.league_schedule_mode === "one_day" || competition.is_archived || competition.is_completed || !["pending", "in_progress"].includes(match.status)) {
+  if (!match || match.is_archived || !match.scheduled_for || !competition || competition.competition_format !== "league" || competition.league_schedule_mode === "one_day" || competition.is_archived || competition.is_completed || !["pending", "in_progress"].includes(match.status)) {
     return NextResponse.json({ error: "Only an outstanding fixture in an active weekly league can receive an exception." }, { status: 400 });
   }
-  const normalDeadline = getLeagueFixtureFinalDeadline(match.scheduled_for, competition.name);
-  const effectiveDeadline = getLeagueFixtureEffectiveFinalDeadline(match.scheduled_for, competition.name, extendedUntil);
-  if (!normalDeadline || !effectiveDeadline || effectiveDeadline <= normalDeadline || effectiveDeadline <= new Date()) {
+  const [moves, existing] = await Promise.all([
+    auth.client.from("league_reschedule_requests").select("match_id,original_scheduled_for,created_at").eq("match_id", matchId).eq("status", "approved"),
+    auth.client.from("league_fixture_deadline_exceptions").select("extended_until").eq("match_id", matchId).eq("is_active", true).maybeSingle(),
+  ]);
+  if (moves.error || existing.error) return NextResponse.json({ error: "The current fixture deadline could not be checked." }, { status: 400 });
+  const originalWeek = buildLeagueFixtureAnchorMap(moves.data ?? []).get(matchId) ?? match.scheduled_for;
+  const currentDeadline = getLeagueFixtureEffectiveFinalDeadline(originalWeek, competition.name, existing.data?.extended_until);
+  const dateCheck = new Date(`${extendedUntil}T00:00:00Z`);
+  const effectiveDeadline = Number.isFinite(dateCheck.getTime()) && dateCheck.toISOString().slice(0, 10) === extendedUntil
+    ? getLeagueFixtureDeadlineOnDate(extendedUntil, competition.name) : null;
+  if (!currentDeadline || !effectiveDeadline || effectiveDeadline <= currentDeadline || effectiveDeadline <= new Date()) {
     return NextResponse.json({ error: "The exception must extend the fixture beyond its current final deadline and be in the future." }, { status: 400 });
   }
 

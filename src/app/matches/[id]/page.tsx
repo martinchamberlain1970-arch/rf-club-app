@@ -458,10 +458,12 @@ export default function MatchPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [deadlineCase, setDeadlineCase] = useState<FixtureDeadlineCase | null>(null);
   const [deadlinePolicy, setDeadlinePolicy] = useState<FixtureDeadlinePolicy | null>(null);
-  const finalSubmissionDeadline = deadlinePolicy?.finalDeadline ? new Date(deadlinePolicy.finalDeadline) : null;
-  const finalPlayingCutoff = finalSubmissionDeadline ? getLeagueFixturePlayingCutoff(finalSubmissionDeadline, competition?.name) : null;
   const [playingWindowException, setPlayingWindowException] = useState<PlayingWindowException | null>(null);
   const [fixtureDeadlineException, setFixtureDeadlineException] = useState<FixtureDeadlineException | null>(null);
+  const [exceptionDate, setExceptionDate] = useState("");
+  const [exceptionReason, setExceptionReason] = useState("");
+  const [exceptionSaving, setExceptionSaving] = useState(false);
+  const [exceptionFeedback, setExceptionFeedback] = useState<string | null>(null);
 
   const openDisplay = () => {
     if (!matchId) return;
@@ -836,6 +838,11 @@ export default function MatchPage() {
       dueAt: getLeagueFixtureEffectiveFinalDeadline(deadlineScheduledFor, competition.name, fixtureDeadlineException?.extended_until) ?? normalWindow.dueAt,
     };
   }, [competition, deadlineScheduledFor, fixtureDeadlineException?.extended_until, match]);
+  const finalSubmissionDeadline = leagueFixtureWindow?.dueAt ?? (deadlinePolicy?.finalDeadline ? new Date(deadlinePolicy.finalDeadline) : null);
+  const finalPlayingCutoff = finalSubmissionDeadline ? getLeagueFixturePlayingCutoff(finalSubmissionDeadline, competition?.name) : null;
+  const canGrantPlayingException = admin.isSuper && !isByeMatch && !isArchived && Boolean(match?.scheduled_for)
+    && (match?.status === "pending" || match?.status === "in_progress")
+    && competition?.competition_format === "league" && competition.league_schedule_mode !== "one_day";
   const resultEntryState = useMemo(() => fixtureResultEntryState({
     status: match?.status,
     archived: isArchived,
@@ -1022,6 +1029,31 @@ export default function MatchPage() {
       setMessage(error instanceof Error ? error.message : "The fixture could not be rescheduled. Please try again.");
     } finally {
       setAdminRescheduling(false);
+    }
+  };
+
+  const grantPlayingException = async () => {
+    if (!canGrantPlayingException || !match || !supabase || !exceptionDate || exceptionReason.trim().length < 5 || exceptionSaving) return;
+    setExceptionSaving(true);
+    setExceptionFeedback(null);
+    try {
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      if (!token) throw new Error("Sign in again to grant a playing exception.");
+      const reason = exceptionReason.trim();
+      const response = await fetch("/api/admin/fixture-deadline-exceptions", {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ matchId: match.id, extendedUntil: exceptionDate, reason }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "The playing exception could not be saved.");
+      setFixtureDeadlineException({ extended_until: exceptionDate, reason });
+      setExceptionDate("");
+      setExceptionReason("");
+      setExceptionFeedback("Exception saved for this fixture. The revised cut-offs are shown above.");
+    } catch (error) {
+      setExceptionFeedback(error instanceof Error ? error.message : "The playing exception could not be saved.");
+    } finally {
+      setExceptionSaving(false);
     }
   };
 
@@ -2969,9 +3001,10 @@ export default function MatchPage() {
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                       <p className="text-sm font-semibold text-slate-900">Super User override</p>
                       <p className="mt-1 text-xs text-slate-600">
-                        Override an incorrect approval, reopen a voided fixture, or mark a fixture void in error cases.
+                        Override an incorrect approval, reopen a voided fixture, or grant extra playing time in exceptional circumstances.
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2">
+                        {canGrantPlayingException ? <a href="#playing-exception" className={buttonSecondaryClass}>Playing exception</a> : null}
                         <button
                           type="button"
                           onClick={() =>
@@ -3134,17 +3167,29 @@ export default function MatchPage() {
                   {fixtureDeadlineException ? (
                     <div className="rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm text-indigo-950">
                       <p className="font-semibold">Exceptional deadline granted until {new Date(`${fixtureDeadlineException.extended_until}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}.</p>
-                      <p className="mt-1">{fixtureDeadlineException.reason} Result entry and reminders remain active until the revised deadline.</p>
+                      <p className="mt-1">{fixtureDeadlineException.reason} The Super User approved extra playing time for this fixture only.</p>
                     </div>
                   ) : null}
                   {finalSubmissionDeadline ? (
                     <div className="space-y-1 rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm text-slate-800">
                       {finalPlayingCutoff && finalPlayingCutoff < finalSubmissionDeadline ? <p>Finish playing by <strong>{fixtureCutoffLabel(finalPlayingCutoff)} UK time</strong>.</p> : null}
-                      <p>Submit the result or a permitted reschedule request by <strong>{fixtureCutoffLabel(finalSubmissionDeadline)} UK time</strong>.</p>
+                      <p>{fixtureDeadlineException ? "Submit the result by " : "Submit the result or a permitted reschedule request by "}<strong>{fixtureCutoffLabel(finalSubmissionDeadline)} UK time</strong>.</p>
                       <p>If the fixture remains unresolved after the deadline, the organiser can void it with no points. Until then, you can still record an already-played result; this does not extend the playing or reschedule window.</p>
                     </div>
                   ) : null}
-                  {deadlineCase?.status === "pending_evidence" ? (
+                  {canGrantPlayingException ? (
+                    <details id="playing-exception" className="scroll-mt-24 rounded-xl border border-indigo-300 bg-white px-4 py-3 text-sm text-slate-800">
+                      <summary className="cursor-pointer font-bold text-indigo-950">{fixtureDeadlineException ? "Extend playing exception" : "Grant playing exception"}</summary>
+                      <p className="mt-2">Allow this fixture to be played beyond its four-week window. Agree a new final date with both players. This does not move the fixture or let players request weeks outside the standard window.</p>
+                      <form className="mt-3 grid gap-3" onSubmit={(event) => { event.preventDefault(); void grantPlayingException(); }}>
+                        <label className="grid gap-1 font-semibold">New final playing date<input type="date" required value={exceptionDate} onChange={(event) => setExceptionDate(event.target.value)} className="rounded-lg border border-indigo-200 px-3 py-2" /></label>
+                        <label className="grid gap-1 font-semibold">Reason visible to players<input required minLength={5} maxLength={300} value={exceptionReason} onChange={(event) => setExceptionReason(event.target.value)} placeholder="Keep this brief; don’t include private details" className="rounded-lg border border-indigo-200 px-3 py-2" /></label>
+                        <button type="submit" disabled={exceptionSaving || !exceptionDate || exceptionReason.trim().length < 5} className="w-fit rounded-lg bg-indigo-800 px-4 py-2 font-bold text-white disabled:opacity-50">{exceptionSaving ? "Saving…" : "Save playing exception"}</button>
+                      </form>
+                      {exceptionFeedback ? <p role="status" className="mt-2 font-medium">{exceptionFeedback}</p> : null}
+                    </details>
+                  ) : null}
+                  {deadlineCase?.status === "pending_evidence" && finalSubmissionDeadline && finalSubmissionDeadline < new Date() ? (
                     <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950">
                       This fixture has reached its final deadline and may need an organiser decision. If you’ve already played it and the fixture is still open, submit the result now.
                     </p>
