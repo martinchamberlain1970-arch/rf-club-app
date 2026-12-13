@@ -111,8 +111,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
   if (!supabaseUrl || !serviceRoleKey || !hasMailerConfig()) return NextResponse.json({ error: "Server email is not configured." }, { status: 500 });
-  if (sunday && londonDateIso() < "2026-12-20") {
-    return NextResponse.json({ ok: true, sent: 0, reason: "The Sunday roundup starts on 20 December 2026." });
+  if (sunday && londonDateIso() < "2026-12-13") {
+    return NextResponse.json({ ok: true, sent: 0, reason: "The Sunday roundup starts on 13 December 2026." });
   }
   const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   return runDigest(client, undefined, sunday);
