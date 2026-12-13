@@ -1539,7 +1539,8 @@ export default function CompetitionPage() {
               : null;
             const window = getLeagueFixtureWindow(match.scheduled_for, isOneDayLeague ? "one_day" : "weekly", competition.name);
             const now = new Date();
-            const isWeekOpenForPlayer = !window ? true : now >= window.opensAt && now <= window.dueAt;
+            const resultEntryOpensAt = window && (isOneDayLeague ? window.opensAt : new Date(window.opensAt.getTime() - 7 * 86_400_000));
+            const isWeekOpenForPlayer = !window || !resultEntryOpensAt || (now >= resultEntryOpensAt && (!isOneDayLeague || now <= window.dueAt));
             let chip = {
               label: getStatusLabel(match),
               className: "border-slate-200 bg-slate-50 text-slate-600",
@@ -1555,7 +1556,7 @@ export default function CompetitionPage() {
                 chip = { label: "Update needed", className: "border-rose-200 bg-rose-50 text-rose-700" };
               } else if (isParticipant && !isWeekOpenForPlayer) {
                 chip = {
-                  label: window && now < window.opensAt ? "Locked" : "Window closed",
+                  label: resultEntryOpensAt && now < resultEntryOpensAt ? "Locked" : "Window closed",
                   className: "border-slate-200 bg-slate-100 text-slate-600",
                 };
               } else if (isParticipant) {

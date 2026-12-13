@@ -19,6 +19,7 @@ import InfoModal from "@/components/InfoModal";
 import MessageModal from "@/components/MessageModal";
 import { assignFixtureBookings, fixtureBookingLabel, type FixtureBooking } from "@/lib/fixture-bookings";
 import { formatMatchHandicapStart } from "@/lib/match-handicap";
+import { fixtureResultEntryState } from "@/lib/fixture-result-entry";
 
 type Match = {
   id: string;
@@ -829,12 +830,15 @@ export default function MatchPage() {
       dueAt: getLeagueFixtureEffectiveFinalDeadline(deadlineScheduledFor, competition.name, fixtureDeadlineException?.extended_until) ?? normalWindow.dueAt,
     };
   }, [competition, deadlineScheduledFor, fixtureDeadlineException?.extended_until, match]);
-  const playerLeagueWindowOpen = useMemo(() => {
-    if (!leagueFixtureWindow) return true;
-    const now = new Date();
-    if (now > leagueFixtureWindow.dueAt) return false;
-    return Boolean(playingWindowException) || now >= leagueFixtureWindow.opensAt;
-  }, [leagueFixtureWindow, playingWindowException]);
+  const resultEntryState = useMemo(() => fixtureResultEntryState({
+    status: match?.status,
+    archived: isArchived,
+    oneDay: competition?.league_schedule_mode === "one_day",
+    window: leagueFixtureWindow,
+    earlyPlayException: Boolean(playingWindowException),
+    now: new Date(),
+  }), [match?.status, isArchived, competition?.league_schedule_mode, leagueFixtureWindow, playingWindowException]);
+  const participantResultEntryOpen = resultEntryState === "open" || resultEntryState === "overdue";
   const pendingRescheduleWeek = deadlinePolicy?.reschedule?.pendingWeek ?? rescheduleRequests.find((request) => request.status === "pending")?.requested_scheduled_for;
   const approvedRescheduleWeek = deadlinePolicy?.reschedule?.approvedWeek ?? rescheduleRequests.find((request) => request.status === "approved")?.requested_scheduled_for;
   const rescheduleTargetDates = deadlinePolicy?.reschedule?.availableWeeks ?? [];
@@ -847,7 +851,7 @@ export default function MatchPage() {
       !userSubmissionLocked &&
       !isByeMatch &&
       !isArchived &&
-      playerLeagueWindowOpen
+      participantResultEntryOpen
   );
   const canEditFrames = canAdminEditFrames || canParticipantEditFrames;
   const canRequestReschedule = Boolean(
@@ -1247,7 +1251,8 @@ export default function MatchPage() {
       breaks_over_30_team2: number;
       high_break_team1: number;
       high_break_team2: number;
-    }>
+    }>,
+    prepareSubmission = false,
   ) => {
     const client = supabase;
     if (!client || !match) return { ok: false as const, error: "Not ready." };
@@ -1264,7 +1269,7 @@ export default function MatchPage() {
             fetch(`/api/matches/${encodeURIComponent(matchIdToSave)}/frames`, {
               method: "POST",
               headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-              body: JSON.stringify({ rows, cleanupSurplus: !isFixedRackLeague }),
+              body: JSON.stringify({ rows, cleanupSurplus: !isFixedRackLeague, prepareSubmission }),
             }),
             `${rows.length ? "Saving" : "Clearing"} the ${scoreLabel} score`,
             30_000
@@ -2085,16 +2090,10 @@ export default function MatchPage() {
       showSubmitModal("You can only submit the full result for your own fixture. Other fixtures are view only.");
       return;
     }
-    if (!playerLeagueWindowOpen) {
-      showSubmitModal(
-        leagueFixtureWindow
-          ? `This weekly fixture is only live from ${leagueFixtureWindow.opensAt.toLocaleString()} until ${leagueFixtureWindow.dueAt.toLocaleString()}.`
-          : "This fixture is not currently open for result entry."
-      );
-      return;
-    }
-    if (match.status === "complete") {
-      showSubmitModal("This match is already complete and locked.");
+    if (!participantResultEntryOpen) {
+      showSubmitModal(resultEntryState === "too_early" && leagueFixtureWindow
+        ? `Result entry opens on ${leagueFixtureWindow.opensAt.toLocaleString()}.`
+        : "This fixture is closed for result entry.");
       return;
     }
     if (userPendingSubmission) {
@@ -2127,18 +2126,9 @@ export default function MatchPage() {
     setSaving(true);
     setSavingStage(`Saving all ${match.best_of} ${isSnooker ? "frames" : "racks"}…`);
     try {
-      const save = await persistFrames(built.rows);
+      const save = await persistFrames(built.rows, true);
       if (!save.ok) {
         showSubmitModal(save.error);
-        return;
-      }
-      setSavingStage("Locking the fixture for review…");
-      const update = await withOperationTimeout(
-        client.from("matches").update({ status: "in_progress", winner_player_id: null }).eq("id", match.id),
-        "Locking the fixture for review"
-      );
-      if (update.error) {
-        showSubmitModal(update.error.message || "Unable to save the submitted result.");
         return;
       }
       const existingPending = await withOperationTimeout(
@@ -3081,16 +3071,14 @@ export default function MatchPage() {
                     <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900">
                       View only. You can only submit the full result for your own fixture.
                     </div>
-                  ) : !playerLeagueWindowOpen ? (
+                  ) : resultEntryState === "too_early" && leagueFixtureWindow ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700">
-                      This fixture is locked outside its live window.
-                      {leagueFixtureWindow
-                        ? ` It opens ${leagueFixtureWindow.opensAt.toLocaleString()} and closes ${leagueFixtureWindow.dueAt.toLocaleString()}.`
-                        : ""}
+                      Result entry opens {leagueFixtureWindow.opensAt.toLocaleString()}.
                     </div>
-                  ) : !userPendingSubmission && !userApprovedSubmission ? (
+                  ) : participantResultEntryOpen && !userPendingSubmission && !userApprovedSubmission ? (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                      Pending. Enter the full {competition.sport_type === "snooker" ? "frame" : "rack"} result above, then submit it for approval.
+                      {resultEntryState === "overdue" ? "The deadline has passed, but you can still submit a result from a match you’ve already played until the organiser closes the fixture. " : "Pending. "}
+                      Enter the full {competition.sport_type === "snooker" ? "frame" : "rack"} result above, then submit it for approval.
                       {isHandicappedSnookerMatch ? " Use the final adjusted score including the handicap start shown on this fixture." : ""}
                       {playingWindowException ? " Early result entry is open under the temporary travel exception shown above." : ""}
                     </div>
@@ -3150,12 +3138,12 @@ export default function MatchPage() {
                     <div className="space-y-1 rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm text-slate-800">
                       {finalPlayingCutoff && finalPlayingCutoff < finalSubmissionDeadline ? <p>Finish playing by <strong>{fixtureCutoffLabel(finalPlayingCutoff)} UK time</strong>.</p> : null}
                       <p>Submit the result or a permitted reschedule request by <strong>{fixtureCutoffLabel(finalSubmissionDeadline)} UK time</strong>.</p>
-                      <p>If the fixture remains unresolved after the submission deadline, it can be voided with no points.</p>
+                      <p>If the fixture remains unresolved after the deadline, the organiser can void it with no points. Until then, you can still record an already-played result; this does not extend the playing or reschedule window.</p>
                     </div>
                   ) : null}
                   {deadlineCase?.status === "pending_evidence" ? (
                     <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950">
-                      This fixture has reached its final deadline. If a result or valid reschedule has just been recorded, refresh this page; otherwise it will be voided with no points.
+                      This fixture has reached its final deadline and may need an organiser decision. If you’ve already played it and the fixture is still open, submit the result now.
                     </p>
                   ) : null}
                 </section>

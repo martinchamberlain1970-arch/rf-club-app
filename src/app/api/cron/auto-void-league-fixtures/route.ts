@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureWalkoverReviewUntil } from "@/lib/league-deadline";
-import { voidDeadlineFixture } from "@/lib/fixture-deadline-award";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -51,7 +50,6 @@ export async function GET(req: NextRequest) {
   }
   const now = new Date();
   const opened: string[] = [];
-  const voided: string[] = [];
 
   for (const match of matches) {
     if (!match.player1_id || !match.player2_id || match.player1_id === match.player2_id || protectedMatchIds.has(match.id)) continue;
@@ -93,15 +91,9 @@ export async function GET(req: NextRequest) {
       actionsByMatch.set(match.id, deadlineActions);
       opened.push(match.id);
     }
-    if (deadlineActions.has("fixture_deadline_walkover_awarded") || deadlineActions.has("fixture_deadline_voided") || now <= reviewUntil) continue;
-    try {
-      await voidDeadlineFixture(client, match.id, { user: { id: null, email: null }, role: "system" });
-      voided.push(match.id);
-    } catch {
-      // A concurrent result or reschedule may have changed the fixture. It will
-      // be considered again on the next cron run if it still qualifies.
-    }
+    // A missed deadline opens a review only. Keep result entry available until
+    // a manager makes a decision in the Outstanding Fixtures queue.
   }
 
-  return NextResponse.json({ ok: true, opened, voided });
+  return NextResponse.json({ ok: true, opened, voided: [] });
 }

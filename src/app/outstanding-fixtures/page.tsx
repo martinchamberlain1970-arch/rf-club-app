@@ -285,7 +285,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
       ...(fixture.playCutoff < fixture.deadline ? [`  Finish playing by: ${displayDeadline(fixture.playCutoff)}`] : []),
       `  Submit a result or reschedule request by: ${displayDeadline(fixture.deadline)}`,
       ...(fixture.graceApplied ? ["  Exceptional grace period applies until Sunday 22 November at 10:30pm."] : []),
-      `  If no result or valid reschedule is recorded, the fixture will be voided with no points to either player after ${displayDeadline(fixture.awardAt)}.`,
+      `  The organiser may void an unresolved fixture with no points after ${displayDeadline(fixture.awardAt)}. If you’ve already played, you can submit the result until the fixture is closed.`,
     ]);
     const text = [
       heading,
@@ -578,7 +578,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                           <p className="mt-1 text-sm text-slate-600">Week {fixture.match.round_no ?? "—"} · Match {fixture.match.match_no ?? "—"} · Week beginning {displayDate(fixture.match.scheduled_for)}</p>
                           {fixture.playCutoff < fixture.deadline ? <p className="mt-2 text-sm font-semibold text-slate-700">Finish playing by: {displayDeadline(fixture.playCutoff)}</p> : null}
                           <p className={`mt-1 text-sm font-semibold ${fixture.overdue ? "text-rose-800" : "text-slate-700"}`}>Submit a result or reschedule request by: {displayDeadline(fixture.deadline)}</p>
-                          <p className="mt-1 text-sm font-semibold text-slate-700">Default outcome: void with no points to either player after {displayDeadline(fixture.awardAt)}, unless a result or valid reschedule is recorded.</p>
+                          <p className="mt-1 text-sm font-semibold text-slate-700">Eligible for organiser review after {displayDeadline(fixture.awardAt)}. An unresolved fixture can be voided with no points; players can still submit results until you close it.</p>
                           {fixture.deadlineException ? <p className="mt-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-950"><strong>Exceptional deadline granted:</strong> {fixture.deadlineException.reason} This fixture remains open until {displayDeadline(fixture.deadline)}.</p> : null}
                           {fixture.graceApplied ? <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-950">One-off grace period: this fixture remains playable until Sunday 22 November at 10:30pm. Normal enforcement begins Monday 23 November.</p> : null}
                           {fixture.reschedule ? <p className={`mt-2 rounded-xl border px-3 py-2 text-sm ${pendingReschedule ? "border-violet-200 bg-violet-50 text-violet-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>{pendingReschedule ? "Requested move" : "Moved"} from the week beginning <strong>{displayDate(fixture.reschedule.original_scheduled_for)}</strong> to <strong>{displayDate(fixture.reschedule.requested_scheduled_for)}</strong>{pendingReschedule ? "; this still needs approval." : "."}</p> : null}

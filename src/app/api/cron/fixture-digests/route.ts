@@ -82,7 +82,7 @@ function sundayDetail(status: SundayFixtureStatus, options: {
   if (status === "review") return (options.pendingResult
     ? "Your fixture has a result awaiting review. No need to submit it again."
     : "A reschedule request is awaiting approval. The proposed date is not confirmed; don’t submit another request.") + normal;
-  if (status === "expired") return "The final deadline has passed. This fixture is at risk of being voided with no points to either player unless the organiser records a valid result or agrees an exception. Contact the organiser; a standard reschedule is no longer available." + normal;
+  if (status === "expired") return "The final deadline has passed. If you’ve already played, submit the result now while the fixture is still open. The organiser can void it with no points if it remains unresolved. A standard reschedule is no longer available; contact the organiser if you need an exception." + normal;
   if (status === "due_today") return "If you’ve played, submit the result today. No later week remains within the standard window. If you can’t play by the cut-off, contact the organiser about an exception. The fixture can be voided with no points to either player if it remains unresolved." + normal;
   if (status === "exception") return "The organiser has granted extra time. Follow the updated dates above, or contact the organiser if you still can’t play." + normal;
   if (status === "reschedule") return `If you need to move the fixture for an exceptional reason, you can request the week beginning ${options.rescheduleWeeks.map(displayWeek).join(" or ")}. A move is not confirmed until approved.`;
@@ -93,7 +93,7 @@ function itemStatus(item: DigestItem) {
   if (item.sunday) return item.sunday.detail;
   if (item.status === "result_review") return "Result submitted — awaiting review. No need to submit again.";
   if (item.status === "reschedule_review") return "Reschedule requested — awaiting approval. The requested date is not confirmed.";
-  if (item.status === "deadline_passed") return "Final deadline passed. The fixture can be voided with no points to either player if it remains unresolved.";
+  if (item.status === "deadline_passed") return "Final deadline passed. If you’ve already played, submit the result while the fixture is still open. The organiser can void it with no points if it remains unresolved.";
   return "If no result or valid reschedule is recorded by the final deadline, the fixture can be voided with no points to either player.";
 }
 

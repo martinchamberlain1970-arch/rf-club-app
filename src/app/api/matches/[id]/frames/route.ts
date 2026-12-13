@@ -45,14 +45,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const body = await request.json().catch(() => null);
   const rows = Array.isArray(body?.rows) ? body.rows as FramePayload[] : null;
   const cleanupSurplus = body?.cleanupSurplus === true;
+  const prepareSubmission = body?.prepareSubmission === true;
   if (!rows) return NextResponse.json({ error: "Frame data is required." }, { status: 400 });
+  if (prepareSubmission && !rows.length) return NextResponse.json({ error: "A result must include a score." }, { status: 400 });
 
   const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const [viewerResult, matchResult] = await Promise.all([
     client.from("app_users").select("role,linked_player_id").eq("id", user.id).maybeSingle(),
     client
       .from("matches")
-      .select("id,competition_id,best_of,is_archived,player1_id,player2_id,team1_player1_id,team1_player2_id,team2_player1_id,team2_player2_id")
+      .select("id,competition_id,best_of,status,is_archived,player1_id,player2_id,team1_player1_id,team1_player2_id,team2_player1_id,team2_player2_id")
       .eq("id", matchId)
       .maybeSingle(),
   ]);
@@ -86,6 +88,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
   if (!isSuper && !isClubAdmin && !isParticipant) {
     return NextResponse.json({ error: "You can only save a result for your own fixture." }, { status: 403 });
+  }
+  if (prepareSubmission && !isParticipant) {
+    return NextResponse.json({ error: "You can only submit a result for your own fixture." }, { status: 403 });
+  }
+  if ((prepareSubmission || (!isSuper && !isClubAdmin)) && !["pending", "in_progress"].includes(match.status)) {
+    return NextResponse.json({ error: "This fixture is no longer open for a result." }, { status: 409 });
   }
 
   const participantSet = new Set(participantIds);
@@ -141,6 +149,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const highestFrameNumber = Math.max(...rows.map((row) => row.frame_number));
     const cleanup = await client.from("frames").delete().eq("match_id", matchId).gt("frame_number", highestFrameNumber);
     if (cleanup.error) return NextResponse.json({ error: cleanup.error.message }, { status: 400 });
+  }
+
+  if (prepareSubmission) {
+    // Players do not have direct UPDATE access to other users' match records.
+    // Only transition a verified participant's still-open fixture for review.
+    const update = await client.from("matches").update({ status: "in_progress", winner_player_id: null })
+      .eq("id", matchId).eq("is_archived", false).in("status", ["pending", "in_progress"]).select("id").maybeSingle();
+    if (update.error || !update.data) {
+      return NextResponse.json({ error: "This fixture is no longer open. Refresh the fixture to see its latest status." }, { status: 409 });
+    }
   }
 
   return NextResponse.json({ ok: true });
