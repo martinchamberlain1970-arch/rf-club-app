@@ -1987,16 +1987,16 @@ export default function MatchPage() {
     setInfoModal({ title: "Fixture Voided", description: "This fixture has been marked void. No points are awarded." });
   };
 
-  async function retryWalkoverEmails() {
+  async function retryWalkoverEmails(correctRackScoring = false) {
     if (!supabase || !match || !admin.isSuper || !isSavedMastersWalkover || saving) return;
     setSaving(true);
-    setWalkoverEmailStatus("Retrying failed emails…");
+    setWalkoverEmailStatus(correctRackScoring ? "Sending corrected emails…" : "Retrying failed emails…");
     try {
       const token = (await supabase.auth.getSession()).data.session?.access_token;
       if (!token) throw new Error("Sign in again before retrying emails.");
       const response = await fetch("/api/admin/masters-walkover", {
         method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ matchId: match.id }),
+        body: JSON.stringify({ matchId: match.id, correctRackScoring }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "The emails could not be retried.");
@@ -2005,7 +2005,7 @@ export default function MatchPage() {
         accepted ? `${accepted} ${accepted === 1 ? "email was" : "emails were"} accepted by Resend.` : "",
         failed ? `${failed} ${failed === 1 ? "email still needs" : "emails still need"} attention.` : "",
         noEmail ? `${noEmail} ${noEmail === 1 ? "player has" : "players have"} no email address.` : "",
-      ].filter(Boolean).join(" ") : "No failed walkover emails to retry.");
+      ].filter(Boolean).join(" ") : correctRackScoring ? "No previous walkover emails need this correction." : "No failed walkover emails to retry.");
     } catch (error) {
       setWalkoverEmailStatus(error instanceof Error ? error.message : "The emails could not be retried.");
     } finally { setSaving(false); }
@@ -2791,7 +2791,11 @@ export default function MatchPage() {
                     <p className="font-semibold">Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "Three racks awarded, one point per rack."} No Elo change.</p>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => router.push(canAdminManageMatch ? "/outstanding-fixtures" : "/my-fixtures")} className={buttonSecondaryClass}>Back to fixtures</button>
-                      {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={retryWalkoverEmails}>Retry failed walkover emails</button> : null}
+                      {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={() => retryWalkoverEmails()}>Retry failed walkover emails</button> : null}
+                      {admin.isSuper && !isArchived && competition.sport_type !== "snooker" ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={() => setConfirmModal({
+                        title: "Send rack-scoring correction?", description: "Only players who were sent outdated wording for this walkover will receive the correction. The saved result and Elo are unchanged.", confirmLabel: "Send correction",
+                        onConfirm: async () => { setConfirmModal(null); await retryWalkoverEmails(true); },
+                      })}>Send rack-scoring correction</button> : null}
                       {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={() => setConfirmModal({
                         title: "Reopen saved walkover?", description: "This removes the awarded result and reopens the fixture for correction.", confirmLabel: "Reopen fixture",
                         onConfirm: async () => { setConfirmModal(null); await reopenFixtureAsSuperUser(); },

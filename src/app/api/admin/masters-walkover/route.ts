@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { sendMastersWalkoverEmails } from "@/lib/masters-walkover-email";
+import { sendMastersWalkoverEmails, WALKOVER_EMAIL_TEMPLATE_VERSION } from "@/lib/masters-walkover-email";
 
 export const maxDuration = 60;
 
@@ -83,6 +83,7 @@ export async function PUT(request: NextRequest) {
   const { client, user } = auth;
   const body = await request.json().catch(() => null);
   const matchId = String(body?.matchId ?? "");
+  const correctRackScoring = body?.correctRackScoring === true;
   if (!uuid.test(matchId)) return NextResponse.json({ error: "Choose a valid fixture." }, { status: 400 });
 
   const [latest, frames] = await Promise.all([
@@ -97,16 +98,19 @@ export async function PUT(request: NextRequest) {
       frames.data?.length !== awarded || frames.data.some((frame) => !frame.masters_walkover_award || frame.winner_player_id !== winnerId)) {
     return NextResponse.json({ error: "The saved Masters walkover could not be verified. No emails were sent." }, { status: 409 });
   }
+  if (correctRackScoring && awarded !== 3) return NextResponse.json({ error: "The rack-scoring correction applies only to Masters Pool." }, { status: 400 });
   const previous = await client.from("audit_logs").select("action,meta").eq("entity_type", "match").eq("entity_id", matchId)
     .gte("created_at", award.created_at).in("action", ["masters_walkover_email_failed", "masters_walkover_email_accepted"]);
   if (previous.error) return NextResponse.json({ error: "Email history could not be checked. No emails were sent." }, { status: 500 });
-  const accepted = new Set(previous.data.filter((row) => row.action === "masters_walkover_email_accepted").map((row) => row.meta?.player_id));
-  const playerIds = [...new Set(previous.data.filter((row) => row.action === "masters_walkover_email_failed")
+  const requiredAction = correctRackScoring ? "masters_walkover_email_accepted" : "masters_walkover_email_failed";
+  const accepted = new Set(previous.data.filter((row) => row.action === "masters_walkover_email_accepted" &&
+    (!correctRackScoring || row.meta?.template_version === WALKOVER_EMAIL_TEMPLATE_VERSION)).map((row) => row.meta?.player_id));
+  const playerIds = [...new Set(previous.data.filter((row) => row.action === requiredAction)
     .map((row) => String(row.meta?.player_id ?? "")).filter((id) => uuid.test(id) && !accepted.has(id)))];
   if (!playerIds.length) return NextResponse.json({ emails: { accepted: 0, noEmail: 0, failed: 0 } });
   try {
     const emails = await sendMastersWalkoverEmails(client, {
-      matchId, winnerId, awarded, actorId: user.id, actorEmail: superEmail, retry: { awardId: String(award.id), playerIds },
+      matchId, winnerId, awarded, actorId: user.id, actorEmail: superEmail, retry: { awardId: String(award.id), playerIds, correctRackScoring },
     });
     return NextResponse.json({ emails });
   } catch (error) {

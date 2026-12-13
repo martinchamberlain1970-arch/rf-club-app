@@ -83,3 +83,12 @@ test("a retry targets only the selected fixture participant and uses a stable Re
     ["bob@example.test", "masters-walkover/fixture/retry-award/two"],
   ]);
 });
+
+test("a scoring correction is distinct from the first notice and identifies the unchanged result", async () => {
+  const { sends, audits, notify } = setup();
+  const retry = { awardId: "award", playerIds: ["one", "two"], correctRackScoring: true };
+  assert.equal((await notify(3, retry)).accepted, 2);
+  assert.ok(sends.every(({ subject, text, idempotencyKey }) => subject.startsWith("Correction:") &&
+    text.includes("The 3–0 result has not changed.") && idempotencyKey.includes("rack-scoring-correction-award")));
+  assert.ok(audits.every((row) => row.meta.template_version === "rack-scoring-v2" && row.meta.correction));
+});
