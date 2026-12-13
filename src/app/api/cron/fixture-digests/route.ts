@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
+import { mastersWalkoverAnnouncement, mastersWalkoverAnnouncementEmail } from "@/lib/masters-walkover-announcement";
 import { fixtureDigestEmail, fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
 import { sundayFixtureStatus, sundayRescheduleWeeks, type SundayFixtureStatus } from "@/lib/sunday-fixture-roundup";
@@ -140,10 +142,13 @@ export async function POST(request: NextRequest) {
   if (today < "2026-12-08" || today > catchUpDate) return NextResponse.json({ error: "This one-off campaign is outside its sending dates." }, { status: 410 });
   const body = await request.json().catch(() => null);
   if (!["preview", "send"].includes(body?.action)) return NextResponse.json({ error: "Choose preview or send." }, { status: 400 });
-  return runDigest(client, { userId: user.id, email: user.email, preview: body.action === "preview" });
+  if (body.campaign != null && body.campaign !== mastersWalkoverAnnouncement) return NextResponse.json({ error: "Unknown campaign." }, { status: 400 });
+  const walkoverAnnouncement = body.campaign === mastersWalkoverAnnouncement;
+  if (walkoverAnnouncement && today !== catchUpDate) return NextResponse.json({ error: "This is a one-off announcement for 13 December." }, { status: 410 });
+  return runDigest(client, { userId: user.id, email: user.email, preview: body.action === "preview", walkoverAnnouncement });
 }
 
-async function runDigest(client: SupabaseClient, catchUp?: { userId: string; email?: string; preview: boolean }, sunday = false) {
+async function runDigest(client: SupabaseClient, catchUp?: { userId: string; email?: string; preview: boolean; walkoverAnnouncement?: boolean }, sunday = false) {
   const now = new Date();
   const today = londonDateIso(now);
   const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
@@ -152,7 +157,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
   }
   const weekStart = addDays(today, -((weekday + 6) % 7));
   const windowEnd = addDays(weekStart, 7);
-  const auditAction = catchUp ? "masters_catch_up_20261213" : sunday ? "fixture_sunday_roundup" : "fixture_weekly_digest";
+  const auditAction = catchUp?.walkoverAnnouncement ? mastersWalkoverAnnouncement : catchUp ? "masters_catch_up_20261213" : sunday ? "fixture_sunday_roundup" : "fixture_weekly_digest";
 
   let competitionsQuery = client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
   if (catchUp) competitionsQuery = competitionsQuery.in("name", ["Greenhithe Legion Masters Pool 2026", "Greenhithe Legion Masters Snooker 2026"]);
@@ -179,8 +184,8 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
     client.from("app_users").select("id,linked_player_id,email").in("linked_player_id", playerIds),
     matchIds.length ? client.from("result_submissions").select("match_id,status").in("match_id", matchIds).in("status", ["pending", "approved"]) : empty,
     matchIds.length ? client.from("league_reschedule_requests").select("match_id,status,original_scheduled_for,requested_scheduled_for,created_at").in("match_id", matchIds).in("status", ["pending", "approved"]).order("created_at", { ascending: true }) : empty,
-    catchUp ? client.from("audit_logs").select("entity_id").eq("entity_type", "player").eq("action", `${auditAction}_sent`)
-      : client.from("audit_logs").select("entity_id").eq("entity_type", "player").eq("action", `${auditAction}_sent`).filter("meta->>week_start", "eq", weekStart).gte("created_at", `${weekStart}T00:00:00Z`),
+    catchUp ? client.from("audit_logs").select("entity_id,meta").eq("entity_type", "player").eq("action", `${auditAction}_sent`)
+      : client.from("audit_logs").select("entity_id,meta").eq("entity_type", "player").eq("action", `${auditAction}_sent`).filter("meta->>week_start", "eq", weekStart).gte("created_at", `${weekStart}T00:00:00Z`),
     matchIds.length ? client.from("league_fixture_deadline_exceptions").select("match_id,extended_until,is_active").in("match_id", matchIds).eq("is_active", true) : empty,
   ]);
   const queryError = playersResult.error || linkedUsersResult.error || submissionResult.error || rescheduleResult.error || priorDigestResult.error || exceptionResult.error;
@@ -199,6 +204,45 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
   const entryByCompetitionPlayer = new Map(entries.map((entry) => [`${entry.competition_id}:${entry.player_id}`, entry]));
   const signupById = new Map((signupResult.data ?? []).map((signup) => [signup.id, signup]));
   const contactByEntry = new Map((contactsResult.data ?? []).map((contact) => [contact.competition_entry_id, contact]));
+  const contactForPlayer = (playerId: string) => {
+    const candidateEntries = entries.filter((entry) => entry.player_id === playerId);
+    return fixtureDigestEmail({
+      savedContacts: candidateEntries.map((entry) => contactByEntry.get(entry.id)?.email),
+      signupContacts: candidateEntries.map((entry) => signupById.get(entry.public_signup_id ?? "")?.email),
+      linkedEmail: linkedByPlayer.get(playerId)?.email,
+      sunday,
+    });
+  };
+  if (catchUp?.walkoverAnnouncement) {
+    const sentAddresses = new Set((priorDigestResult.data ?? []).map((row) => row.meta?.recipient));
+    const sentPlayers = new Set((priorDigestResult.data ?? []).map((row) => row.entity_id));
+    const recipients = new Map<string, string>();
+    let noEmail = 0;
+    for (const playerId of playerIds) {
+      const email = contactForPlayer(playerId)?.toLowerCase();
+      if (!email) { noEmail += 1; continue; }
+      if (!sentPlayers.has(playerId) && !sentAddresses.has(email) && !recipients.has(email)) recipients.set(email, playerId);
+    }
+    let sent = 0;
+    let failed = 0;
+    let auditFailures = 0;
+    if (!catchUp.preview) {
+      const content = mastersWalkoverAnnouncementEmail();
+      for (const [email, playerId] of recipients) {
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          const key = createHash("sha256").update(email).digest("hex");
+          const delivery = await sendEmail({ ...content, to: email, replyTo: null, retryRateLimit: true, idempotencyKey: `${auditAction}/${key}` });
+          sent += 1;
+          const audit = await client.from("audit_logs").insert({ actor_user_id: catchUp.userId, actor_email: catchUp.email ?? null, actor_role: "super", action: `${auditAction}_sent`, entity_type: "player", entity_id: playerId, summary: "Masters fixture procedure announcement accepted by Resend.", meta: { recipient: email, provider: delivery.provider, message_id: delivery.messageId } });
+          if (audit.error) auditFailures += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    }
+    return NextResponse.json({ sent, failed, noEmail, alreadySent: sentAddresses.size, ready: recipients.size, totalPlayers: playerIds.length, auditFailures });
+  }
   const approvedResults = new Set((submissionResult.data ?? []).filter((row) => row.status === "approved").map((row) => row.match_id));
   const pendingResults = new Set((submissionResult.data ?? []).filter((row) => row.status === "pending").map((row) => row.match_id));
   const pendingReschedules = new Set((rescheduleResult.data ?? []).filter((row) => row.status === "pending").map((row) => row.match_id));
@@ -267,14 +311,8 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       else if (status === "scheduled") upcoming.push(item);
       else outstanding.push(item);
     }
-    const candidateEntries = entries.filter((entry) => entry.player_id === playerId);
     if (sunday && !upcoming.length && !outstanding.length && !awaitingReview.length) continue;
-    const email = fixtureDigestEmail({
-      savedContacts: candidateEntries.map((entry) => contactByEntry.get(entry.id)?.email),
-      signupContacts: candidateEntries.map((entry) => signupById.get(entry.public_signup_id ?? "")?.email),
-      linkedEmail: linkedUser?.email,
-      sunday,
-    });
+    const email = contactForPlayer(playerId);
     if (!email) { skipped += 1; noEmail += 1; continue; }
     ready += 1;
     if (catchUp?.preview) continue;

@@ -135,9 +135,11 @@ function OutstandingFixtures({ initialStatus, initialNotice }: { initialStatus: 
   const [notice, setNotice] = useState<string | null>(initialNotice);
   const [catchUpBusy, setCatchUpBusy] = useState(false);
   const [catchUpPreview, setCatchUpPreview] = useState<{ ready: number; noEmail: number; alreadySent: number; totalPlayers: number } | null>(null);
+  const [announcementPreview, setAnnouncementPreview] = useState<typeof catchUpPreview>(null);
   const showCatchUp = admin.isSuper && Date.now() >= Date.parse("2026-12-08T00:00:00Z") && Date.now() < Date.parse("2026-12-14T00:00:00Z");
 
-  async function runMastersCatchUp(action: "preview" | "send") {
+  async function runMastersCatchUp(action: "preview" | "send", announcement = false) {
+    const label = announcement ? "Masters fixture procedure email" : "Masters catch-up";
     setCatchUpBusy(true);
     setNotice(null);
     try {
@@ -146,17 +148,18 @@ function OutstandingFixtures({ initialStatus, initialNotice }: { initialStatus: 
       const response = await fetch("/api/cron/fixture-digests", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(announcement ? { campaign: "masters_walkover_instructions_20261213" } : {}) }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "The catch-up email could not be prepared.");
-      if (action === "preview") setCatchUpPreview(result);
+      if (!response.ok) throw new Error(result.error || `${label} could not be prepared.`);
+      const setPreview = announcement ? setAnnouncementPreview : setCatchUpPreview;
+      if (action === "preview") setPreview(result);
       else {
-        setCatchUpPreview(null);
-        setNotice(`Masters catch-up: ${result.sent} accepted by Resend, ${result.alreadySent} previously sent, ${result.noEmail} without an email, ${result.failed} failed.${result.auditFailures ? ` Audit logging failed for ${result.auditFailures}; check Resend before trying again.` : ""}`);
+        setPreview(null);
+        setNotice(`${label}: ${result.sent} accepted by Resend, ${result.alreadySent} previously sent, ${result.noEmail} without an email, ${result.failed} failed.${result.auditFailures ? ` Audit logging failed for ${result.auditFailures}; check Resend before trying again.` : ""}`);
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "The catch-up email could not be processed.");
+      setNotice(error instanceof Error ? error.message : `${label} could not be processed.`);
     } finally {
       setCatchUpBusy(false);
     }
@@ -497,6 +500,16 @@ function OutstandingFixtures({ initialStatus, initialNotice }: { initialStatus: 
 
           {canManage ? (
             <>
+              {showCatchUp && Date.now() >= Date.parse("2026-12-13T00:00:00Z") ? <section className="rounded-2xl border border-sky-300 bg-sky-50 p-4">
+                <h2 className="font-bold text-sky-950">Masters fixture procedure email</h2>
+                <p className="mt-1 text-sm text-sky-900">One-off instructions on claiming, forfeiting and rescheduling for current Masters Pool and Snooker players. This does not change any fixture.</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={catchUpBusy} onClick={() => void runMastersCatchUp("preview", true)} className="rounded-lg border border-sky-400 bg-white px-3 py-2 text-sm font-bold text-sky-950">Preview fixture procedure recipients</button>
+                  {announcementPreview ? <><p className="text-sm text-sky-950">{announcementPreview.ready} unique emails ready for {announcementPreview.totalPlayers} players · {announcementPreview.noEmail} without an email · {announcementPreview.alreadySent} previously sent</p>
+                    <button type="button" disabled={catchUpBusy || announcementPreview.ready === 0} onClick={() => void runMastersCatchUp("send", true)} className="rounded-lg bg-sky-800 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Send Masters fixture procedure email</button>
+                  </> : null}
+                </div>
+              </section> : null}
               {showCatchUp ? <section className="rounded-2xl border border-sky-300 bg-sky-50 p-4">
                 <h2 className="font-bold text-sky-950">One-off Masters catch-up email</h2>
                 <p className="mt-1 text-sm text-sky-900">Personal fixture updates for current Pool and Snooker entrants. Sunday 13 December is a catch-up target; fixture deadlines are unchanged.</p>
