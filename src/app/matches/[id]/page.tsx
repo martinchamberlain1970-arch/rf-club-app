@@ -21,6 +21,7 @@ import { assignFixtureBookings, fixtureBookingLabel, type FixtureBooking } from 
 import { formatMatchHandicapStart } from "@/lib/match-handicap";
 import { fixtureResultEntryState } from "@/lib/fixture-result-entry";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
+import PlayingExceptionForm from "@/components/PlayingExceptionForm";
 
 type Match = {
   id: string;
@@ -426,6 +427,8 @@ export default function MatchPage() {
   const [competitionGameWeeks, setCompetitionGameWeeks] = useState<CompetitionGameWeek[]>([]);
   const [adminRescheduleDate, setAdminRescheduleDate] = useState("");
   const [adminRescheduling, setAdminRescheduling] = useState(false);
+  const [adminRescheduleError, setAdminRescheduleError] = useState<string | null>(null);
+  const [playingExceptionOpen, setPlayingExceptionOpen] = useState(false);
   const [adminLocationId, setAdminLocationId] = useState<string | null>(null);
   const [viewerLinkedPlayerId, setViewerLinkedPlayerId] = useState<string | null>(null);
   const [assigningBreaker, setAssigningBreaker] = useState(false);
@@ -460,10 +463,6 @@ export default function MatchPage() {
   const [deadlinePolicy, setDeadlinePolicy] = useState<FixtureDeadlinePolicy | null>(null);
   const [playingWindowException, setPlayingWindowException] = useState<PlayingWindowException | null>(null);
   const [fixtureDeadlineException, setFixtureDeadlineException] = useState<FixtureDeadlineException | null>(null);
-  const [exceptionDate, setExceptionDate] = useState("");
-  const [exceptionReason, setExceptionReason] = useState("");
-  const [exceptionSaving, setExceptionSaving] = useState(false);
-  const [exceptionFeedback, setExceptionFeedback] = useState<string | null>(null);
 
   const openDisplay = () => {
     if (!matchId) return;
@@ -998,62 +997,39 @@ export default function MatchPage() {
   const rescheduleAsDeadlineDecision = async () => {
     const client = supabase;
     if (!client || !match || !adminRescheduleDate || !admin.isSuper) return;
+    setConfirmModal(null);
+    setAdminRescheduleError(null);
     setAdminRescheduling(true);
     try {
       const sessionResult = await withOperationTimeout(client.auth.getSession(), "Checking your session", 12_000);
       const accessToken = sessionResult.data.session?.access_token;
       if (!accessToken) {
-        setMessage("Your session has expired. Please sign in again.");
+        setAdminRescheduleError("Your session has expired. Please sign in again.");
         return;
       }
       const response = await withOperationTimeout(fetch("/api/admin/league-deadline-review", {
         method: "POST",
         headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ matchId: match.id, requestedScheduledFor: adminRescheduleDate }),
-      }), "Rescheduling the fixture", 30_000).catch(() => null);
-      const payload = await response?.json().catch(() => ({}));
-      if (!response?.ok) {
-        setMessage(payload?.error || "The fixture could not be rescheduled. Please try again.");
+      }), "Rescheduling the fixture", 30_000);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAdminRescheduleError(payload?.error || "The fixture could not be rescheduled. Please try again.");
         return;
       }
-      setConfirmModal(null);
       setInfoModal({
         title: "Fixture Rescheduled",
         description: `The players have another opportunity to play in the game week beginning ${new Date(`${adminRescheduleDate}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}. The fixture remains marked as rescheduled in its original week and is now open in the new week.`,
       });
-      setMatch((current) => current ? { ...current, scheduled_for: adminRescheduleDate, status: "pending", winner_player_id: null } : current);
+      setMatch((current) => current ? { ...current, status: "pending", winner_player_id: null } : current);
+      setDeadlinePolicy((current) => current?.reschedule ? { ...current, reschedule: { ...current.reschedule, pendingWeek: null, approvedWeek: adminRescheduleDate, availableWeeks: [] } } : current);
       setFrames(isFixedRackLeague ? Array.from({ length: match.best_of }, (_, index) => createEmptyFrame(index + 1)) : [createEmptyFrame(1)]);
       setSubmissions((current) => current.map((submission) => submission.status === "pending" ? { ...submission, status: "rejected" } : submission));
       setAdminRescheduleDate("");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "The fixture could not be rescheduled. Please try again.");
+      setAdminRescheduleError(error instanceof Error ? error.message : "The fixture could not be rescheduled. Please try again.");
     } finally {
       setAdminRescheduling(false);
-    }
-  };
-
-  const grantPlayingException = async () => {
-    if (!canGrantPlayingException || !match || !supabase || !exceptionDate || exceptionReason.trim().length < 5 || exceptionSaving) return;
-    setExceptionSaving(true);
-    setExceptionFeedback(null);
-    try {
-      const token = (await supabase.auth.getSession()).data.session?.access_token;
-      if (!token) throw new Error("Sign in again to grant a playing exception.");
-      const reason = exceptionReason.trim();
-      const response = await fetch("/api/admin/fixture-deadline-exceptions", {
-        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ matchId: match.id, extendedUntil: exceptionDate, reason }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "The playing exception could not be saved.");
-      setFixtureDeadlineException({ extended_until: exceptionDate, reason });
-      setExceptionDate("");
-      setExceptionReason("");
-      setExceptionFeedback("Exception saved for this fixture. The revised cut-offs are shown above.");
-    } catch (error) {
-      setExceptionFeedback(error instanceof Error ? error.message : "The playing exception could not be saved.");
-    } finally {
-      setExceptionSaving(false);
     }
   };
 
@@ -3004,7 +2980,7 @@ export default function MatchPage() {
                         Override an incorrect approval, reopen a voided fixture, or grant extra playing time in exceptional circumstances.
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2">
-                        {canGrantPlayingException ? <a href="#playing-exception" className={buttonSecondaryClass}>Playing exception</a> : null}
+                        {canGrantPlayingException ? <a href="#playing-exception" onClick={() => setPlayingExceptionOpen(true)} className={buttonSecondaryClass}>Playing exception</a> : null}
                         <button
                           type="button"
                           onClick={() =>
@@ -3047,7 +3023,7 @@ export default function MatchPage() {
                         <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3">
                           <p className="text-sm font-semibold text-amber-950">Give the players another chance to play</p>
                           <p className="mt-1 text-xs text-amber-900">
-                            Move this fixture directly into another future competition game week. Any unapproved score is closed, and the original week will show that the fixture was rescheduled.
+                              Move this fixture directly into another future competition game week. For a week outside the four-week window, grant a playing exception covering that week first. Any unapproved score is closed, and the original week will show that the fixture was rescheduled.
                           </p>
                           {availableAdminGameWeeks.length ? (
                             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -3055,7 +3031,7 @@ export default function MatchPage() {
                                 New game week
                                 <select
                                   value={adminRescheduleDate}
-                                  onChange={(event) => setAdminRescheduleDate(event.target.value)}
+                                  onChange={(event) => { setAdminRescheduleDate(event.target.value); setAdminRescheduleError(null); }}
                                   className="mt-1 w-full rounded-xl border border-amber-300 bg-white px-3 py-2"
                                 >
                                   <option value="">Choose a future game week</option>
@@ -3086,6 +3062,7 @@ export default function MatchPage() {
                           ) : (
                             <p className="mt-2 text-sm text-amber-900">There are no future game weeks available in this competition.</p>
                           )}
+                          {adminRescheduleError ? <p role="alert" className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-950">{adminRescheduleError}</p> : null}
                         </div>
                       ) : null}
                     </div>
@@ -3178,15 +3155,10 @@ export default function MatchPage() {
                     </div>
                   ) : null}
                   {canGrantPlayingException ? (
-                    <details id="playing-exception" className="scroll-mt-24 rounded-xl border border-indigo-300 bg-white px-4 py-3 text-sm text-slate-800">
+                    <details id="playing-exception" open={playingExceptionOpen} onToggle={(event) => setPlayingExceptionOpen(event.currentTarget.open)} className="scroll-mt-24 rounded-xl border border-indigo-300 bg-white px-4 py-3 text-sm text-slate-800">
                       <summary className="cursor-pointer font-bold text-indigo-950">{fixtureDeadlineException ? "Extend playing exception" : "Grant playing exception"}</summary>
                       <p className="mt-2">Allow this fixture to be played beyond its four-week window. Agree a new final date with both players. This does not move the fixture or let players request weeks outside the standard window.</p>
-                      <form className="mt-3 grid gap-3" onSubmit={(event) => { event.preventDefault(); void grantPlayingException(); }}>
-                        <label className="grid gap-1 font-semibold">New final playing date<input type="date" required value={exceptionDate} onChange={(event) => setExceptionDate(event.target.value)} className="rounded-lg border border-indigo-200 px-3 py-2" /></label>
-                        <label className="grid gap-1 font-semibold">Reason visible to players<input required minLength={5} maxLength={300} value={exceptionReason} onChange={(event) => setExceptionReason(event.target.value)} placeholder="Keep this brief; don’t include private details" className="rounded-lg border border-indigo-200 px-3 py-2" /></label>
-                        <button type="submit" disabled={exceptionSaving || !exceptionDate || exceptionReason.trim().length < 5} className="w-fit rounded-lg bg-indigo-800 px-4 py-2 font-bold text-white disabled:opacity-50">{exceptionSaving ? "Saving…" : "Save playing exception"}</button>
-                      </form>
-                      {exceptionFeedback ? <p role="status" className="mt-2 font-medium">{exceptionFeedback}</p> : null}
+                      <PlayingExceptionForm key={match.id} matchId={match.id} onSaved={setFixtureDeadlineException} />
                     </details>
                   ) : null}
                   {deadlineCase?.status === "pending_evidence" && finalSubmissionDeadline && finalSubmissionDeadline < new Date() ? (

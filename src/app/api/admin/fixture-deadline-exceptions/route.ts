@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { buildLeagueFixtureAnchorMap, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureDeadlineOnDate } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureDeadlineOnDate, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
+import { parsePlayingExceptionDate } from "@/lib/playing-exception-date";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -27,9 +28,9 @@ export async function POST(request: NextRequest) {
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const body = await request.json().catch(() => null);
   const matchId = String(body?.matchId ?? "").trim();
-  const extendedUntil = String(body?.extendedUntil ?? "").trim();
+  const extendedUntil = parsePlayingExceptionDate(String(body?.extendedUntil ?? ""));
   const reason = String(body?.reason ?? "").trim();
-  if (!matchId || !/^\d{4}-\d{2}-\d{2}$/.test(extendedUntil)) return NextResponse.json({ error: "Choose a fixture and a valid exception deadline." }, { status: 400 });
+  if (!matchId || !extendedUntil) return NextResponse.json({ error: "Choose a fixture and a valid exception deadline." }, { status: 400 });
   if (reason.length < 5 || reason.length > 300) return NextResponse.json({ error: "Add a reason between 5 and 300 characters." }, { status: 400 });
 
   const matchResult = await auth.client.from("matches").select("id,competition_id,scheduled_for,status,is_archived,competitions(name,competition_format,league_schedule_mode,is_archived,is_completed)").eq("id", matchId).maybeSingle();
@@ -46,12 +47,12 @@ export async function POST(request: NextRequest) {
   if (moves.error || existing.error) return NextResponse.json({ error: "The current fixture deadline could not be checked." }, { status: 400 });
   const originalWeek = buildLeagueFixtureAnchorMap(moves.data ?? []).get(matchId) ?? match.scheduled_for;
   const currentDeadline = getLeagueFixtureEffectiveFinalDeadline(originalWeek, competition.name, existing.data?.extended_until);
-  const dateCheck = new Date(`${extendedUntil}T00:00:00Z`);
-  const effectiveDeadline = Number.isFinite(dateCheck.getTime()) && dateCheck.toISOString().slice(0, 10) === extendedUntil
-    ? getLeagueFixtureDeadlineOnDate(extendedUntil, competition.name) : null;
-  if (!currentDeadline || !effectiveDeadline || effectiveDeadline <= currentDeadline || effectiveDeadline <= new Date()) {
-    return NextResponse.json({ error: "The exception must extend the fixture beyond its current final deadline and be in the future." }, { status: 400 });
-  }
+  const effectiveDeadline = getLeagueFixtureDeadlineOnDate(extendedUntil, competition.name);
+  if (!effectiveDeadline || !currentDeadline) return NextResponse.json({ error: "The deadline for this fixture could not be calculated." }, { status: 400 });
+  if (effectiveDeadline <= currentDeadline) return NextResponse.json({ error: `Choose a date later than the current deadline (${currentDeadline.toLocaleDateString("en-GB", { timeZone: "Europe/London" })}).` }, { status: 400 });
+  const playingCutoff = getLeagueFixturePlayingCutoff(effectiveDeadline, competition.name);
+  if (playingCutoff <= new Date()) return NextResponse.json({ error: "Choose a future date: the playing cut-off for this date has already passed." }, { status: 400 });
+  if (body?.preview === true) return NextResponse.json({ ok: true, effectiveDeadline: effectiveDeadline.toISOString(), playingCutoff: playingCutoff.toISOString() });
 
   const saved = await auth.client.from("league_fixture_deadline_exceptions").upsert({
     match_id: matchId,

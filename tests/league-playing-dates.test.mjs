@@ -14,10 +14,26 @@ function load(path, imports = {}) {
   return exports;
 }
 
-const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureDeadlineOnDate, getLeagueFixturePlayingCutoff } = load("../src/lib/league-deadline.ts", {
+const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureDeadlineOnDate, getLeagueFixturePlayingCutoff, canMoveFixtureWithPlayingException } = load("../src/lib/league-deadline.ts", {
   "@/lib/legion-masters": load("../src/lib/legion-masters.ts"),
 });
 const pool = "Greenhithe Legion Masters Pool 2026";
+const { parsePlayingExceptionDate } = load("../src/lib/playing-exception-date.ts");
+
+test("playing exceptions accept typed UK dates and reject impossible dates", () => {
+  assert.equal(parsePlayingExceptionDate("20/12/2026"), "2026-12-20");
+  assert.equal(parsePlayingExceptionDate("8/1/2027"), "2027-01-08");
+  assert.equal(parsePlayingExceptionDate("2026-12-20"), "2026-12-20");
+  assert.equal(parsePlayingExceptionDate("31/11/2026"), null);
+});
+
+test("a later admin move needs an unexpired exception covering its game week", () => {
+  const now = new Date("2026-12-13T21:30:00Z");
+  assert.equal(canMoveFixtureWithPlayingException("2026-10-19", "2026-12-14", pool, "2026-12-20", now), true);
+  assert.equal(canMoveFixtureWithPlayingException("2026-10-19", "2026-12-21", pool, "2026-12-20", now), false);
+  assert.equal(canMoveFixtureWithPlayingException("2026-10-19", "2026-12-14", pool, "2026-11-29", now), false);
+  assert.equal(canMoveFixtureWithPlayingException("2026-10-19", "2026-12-14", pool, null, now), false);
+});
 
 test("four playing weeks are tied to the first approved move's original week", () => {
   const anchor = buildLeagueFixtureAnchorMap([

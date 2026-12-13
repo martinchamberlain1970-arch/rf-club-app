@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, canMoveFixtureWithPlayingException } from "@/lib/league-deadline";
 import { sendPushToUserIds } from "@/lib/push-server";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -156,11 +156,18 @@ export async function POST(request: NextRequest) {
   if (!targetWeekResult.data || !targetDeadline || targetDeadline <= new Date()) {
     return NextResponse.json({ error: "Choose a future game week from this competition." }, { status: 400 });
   }
-  const originalDate = new Date(`${match.scheduled_for}T12:00:00Z`);
-  const requestedDate = new Date(`${requestedScheduledFor}T12:00:00Z`);
-  const offsetDays = Math.round((requestedDate.getTime() - originalDate.getTime()) / 86_400_000);
-  if (![-7, 7, 14].includes(offsetDays)) {
-    return NextResponse.json({ error: "A fixture can only move one week earlier, one week later, or two weeks later than its original week." }, { status: 400 });
+  const [moves, exception] = await Promise.all([
+    auth.client.from("league_reschedule_requests").select("match_id,original_scheduled_for,requested_scheduled_for,created_at")
+      .eq("match_id", matchId).eq("status", "approved").order("created_at", { ascending: true }),
+    auth.client.from("league_fixture_deadline_exceptions").select("extended_until")
+      .eq("match_id", matchId).eq("is_active", true).maybeSingle(),
+  ]);
+  if (moves.error || exception.error) return NextResponse.json({ error: "The fixture’s current playing dates could not be checked." }, { status: 400 });
+  const approvedWeek = moves.data?.at(-1)?.requested_scheduled_for;
+  if (approvedWeek === requestedScheduledFor) return NextResponse.json({ error: "This fixture is already scheduled for that week." }, { status: 400 });
+  const originalWeek = buildLeagueFixtureAnchorMap(moves.data ?? []).get(matchId) ?? match.scheduled_for;
+  if (!canMoveFixtureWithPlayingException(originalWeek, requestedScheduledFor, competition.name, exception.data?.extended_until, new Date())) {
+    return NextResponse.json({ error: "That week is outside the permitted window. For a later week, first grant a playing exception that covers it." }, { status: 400 });
   }
 
   const approvedSubmission = await auth.client
@@ -193,7 +200,7 @@ export async function POST(request: NextRequest) {
       competition_id: match.competition_id,
       requester_user_id: auth.user.id,
       requester_player_id: null,
-      original_scheduled_for: match.scheduled_for,
+      original_scheduled_for: approvedWeek ?? originalWeek,
       requested_scheduled_for: requestedScheduledFor,
       status: "approved",
       reviewed_by_user_id: auth.user.id,

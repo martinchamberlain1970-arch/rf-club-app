@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabase";
 import { isSundayLastChance } from "@/lib/fixture-last-chance";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
 import { outstandingFixtureWeekBounds, outstandingFixtureWeekBucket } from "@/lib/outstanding-fixture-weeks";
+import PlayingExceptionForm from "@/components/PlayingExceptionForm";
 
 type CompetitionRow = {
   id: string;
@@ -125,8 +126,6 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
   const [rescheduleBusyId, setRescheduleBusyId] = useState<string | null>(null);
   const [decisionBusyId, setDecisionBusyId] = useState<string | null>(null);
   const [exceptionFixture, setExceptionFixture] = useState<OutstandingFixture | null>(null);
-  const [exceptionUntil, setExceptionUntil] = useState("");
-  const [exceptionReason, setExceptionReason] = useState("");
   const [exceptionBusy, setExceptionBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -444,36 +443,9 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
     setRefreshKey((value) => value + 1);
   };
 
-  const saveDeadlineException = async () => {
-    const client = supabase;
-    if (!client || !exceptionFixture || !exceptionUntil || exceptionReason.trim().length < 5) {
-      setNotice("Choose a revised deadline and add a short reason for the exception.");
-      return;
-    }
-    setExceptionBusy(true);
-    const sessionResult = await client.auth.getSession();
-    const token = sessionResult.data.session?.access_token;
-    const response = await fetch("/api/admin/fixture-deadline-exceptions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ matchId: exceptionFixture.match.id, extendedUntil: exceptionUntil, reason: exceptionReason.trim() }),
-    });
-    const body = await response.json().catch(() => ({}));
-    setExceptionBusy(false);
-    if (!response.ok) {
-      setNotice(body.error || "The deadline exception could not be saved.");
-      return;
-    }
-    setNotice(`Playing exception saved for ${exceptionFixture.playerOne} vs ${exceptionFixture.playerTwo}. The revised deadline is shown on the fixture.`);
-    setExceptionFixture(null);
-    setExceptionUntil("");
-    setExceptionReason("");
-    setRefreshKey((value) => value + 1);
-  };
-
   const removeDeadlineException = async (fixture: OutstandingFixture) => {
     const client = supabase;
-    if (!client || !fixture.deadlineException || !window.confirm("Remove this exceptional deadline and restore the normal automatic-void rule?")) return;
+    if (!client || !fixture.deadlineException || !window.confirm("Remove this exceptional deadline and restore the standard deadline?")) return;
     setExceptionBusy(true);
     const sessionResult = await client.auth.getSession();
     const token = sessionResult.data.session?.access_token;
@@ -505,11 +477,11 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Exceptional playing deadline</p>
             <h2 className="mt-1 text-xl font-black text-slate-950">{exceptionFixture.playerOne} vs {exceptionFixture.playerTwo}</h2>
             <p className="mt-1 text-sm text-slate-700">Use this only where illness, access, travel or another exceptional circumstance means the normal window is unsuitable. The fixture won’t be ready for a void decision until the revised deadline passes.</p>
-            <div className="mt-4 grid gap-3 md:grid-cols-2">
-              <label className="text-sm font-bold text-slate-800">New final playing date<input type="date" value={exceptionUntil} onChange={(event) => setExceptionUntil(event.target.value)} className="mt-1 block w-full rounded-xl border border-indigo-300 bg-white px-3 py-2" /></label>
-              <label className="text-sm font-bold text-slate-800">Reason<input value={exceptionReason} maxLength={300} onChange={(event) => setExceptionReason(event.target.value)} placeholder="For example: player temporarily unable to attend the club." className="mt-1 block w-full rounded-xl border border-indigo-300 bg-white px-3 py-2" /></label>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2"><button type="button" disabled={exceptionBusy} onClick={() => void saveDeadlineException()} className="rounded-xl bg-indigo-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{exceptionBusy ? "Saving…" : "Grant exception"}</button><button type="button" disabled={exceptionBusy} onClick={() => setExceptionFixture(null)} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-800">Cancel</button></div>
+            <PlayingExceptionForm key={exceptionFixture.match.id} matchId={exceptionFixture.match.id} onSaved={() => {
+              setNotice(`Playing exception saved for ${exceptionFixture.playerOne} vs ${exceptionFixture.playerTwo}. The revised deadline is shown on the fixture.`);
+              setExceptionFixture(null);
+              setRefreshKey((value) => value + 1);
+            }} onCancel={() => setExceptionFixture(null)} />
           </section> : null}
 
           {!admin.loading && !canManage ? (
@@ -663,7 +635,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                           <div className="mt-4 flex flex-wrap gap-2">
                             {decisionDue ? <button type="button" disabled={decisionBusyId === fixture.match.id} onClick={() => void voidExpiredFixture(fixture)} className="rounded-xl bg-red-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-red-800 disabled:opacity-50">{decisionBusyId === fixture.match.id ? "Voiding & emailing…" : "Void fixture — no points"}</button> : null}
                             {admin.isSuper ? <>
-                              <button type="button" onClick={() => { setExceptionFixture(fixture); setExceptionUntil(""); setExceptionReason(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900">{fixture.deadlineException ? "Extend exception" : "Grant exception"}</button>
+                              <button type="button" onClick={() => { setExceptionFixture(fixture); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900">{fixture.deadlineException ? "Extend exception" : "Grant exception"}</button>
                               {fixture.deadlineException ? <button type="button" disabled={exceptionBusy} onClick={() => void removeDeadlineException(fixture)} className="rounded-xl border border-indigo-300 bg-white px-4 py-2 text-sm font-bold text-indigo-900 disabled:opacity-50">Remove exception</button> : null}
                             </> : null}
                             <Link href={`/matches/${fixture.match.id}`} className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-teal-800">{fixture.overdue ? "Review, reschedule or decide" : "Open fixture"}</Link>

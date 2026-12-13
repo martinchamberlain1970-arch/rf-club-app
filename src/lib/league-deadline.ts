@@ -137,6 +137,14 @@ export function getLeagueFixtureEffectiveFinalDeadline(
   return exceptionDeadline > normalDeadline ? exceptionDeadline : normalDeadline;
 }
 
+/** Admin-only move; the ordinary player reschedule rules don't use exceptions. */
+export function canMoveFixtureWithPlayingException(originalWeek: string, targetWeek: string, competitionName: string, exceptionDate: string | null | undefined, now: Date) {
+  const offsetDays = (Date.parse(`${targetWeek}T00:00:00Z`) - Date.parse(`${originalWeek}T00:00:00Z`)) / 86_400_000;
+  if ([-7, 7, 14].includes(offsetDays)) return true;
+  const deadline = getLeagueFixtureDeadlineOnDate(exceptionDate, competitionName);
+  return Boolean(offsetDays > 14 && exceptionDate && targetWeek <= exceptionDate && deadline && getLeagueFixturePlayingCutoff(deadline, competitionName) > now);
+}
+
 /** A follow-up move can use a later week still inside the original four-week window. */
 export function getAvailableFixtureRescheduleWeeks(
   originalWeek: string | null | undefined,
