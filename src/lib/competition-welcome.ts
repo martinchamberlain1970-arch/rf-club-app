@@ -18,7 +18,7 @@ export type WelcomeCandidate = {
   paymentStatus: string | null;
 };
 
-export async function getWelcomeCandidate(client: SupabaseClient, entryId: string): Promise<WelcomeCandidate | null> {
+export async function getWelcomeCandidate(client: SupabaseClient, entryId: string, options?: { allowRequesterFallback?: boolean }): Promise<WelcomeCandidate | null> {
   const entryResult = await client
     .from("competition_entries")
     .select("id,competition_id,requester_user_id,player_id,status,payment_status,public_signup_id,competitions(name),players(display_name,full_name)")
@@ -33,7 +33,7 @@ export async function getWelcomeCandidate(client: SupabaseClient, entryId: strin
       : Promise.resolve({ data: null }),
     client.from("app_users").select("id,email").eq("linked_player_id", entry.player_id).limit(1).maybeSingle(),
   ]);
-  const requesterResult = entry.requester_user_id
+  const requesterResult = entry.requester_user_id && options?.allowRequesterFallback !== false
     ? await client.from("app_users").select("id,email").eq("id", entry.requester_user_id).maybeSingle()
     : { data: null };
   const player = entry.players as unknown as { display_name?: string; full_name?: string | null } | null;

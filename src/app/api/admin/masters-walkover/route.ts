@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { sendMastersWalkoverEmails } from "@/lib/masters-walkover-email";
+
+export const maxDuration = 60;
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -19,5 +22,10 @@ export async function POST(request: NextRequest) {
   if (!uuid.test(matchId) || !uuid.test(winnerId)) return NextResponse.json({ error: "Choose the fixture and the player receiving the walkover." }, { status: 400 });
   const { data, error } = await client.rpc("award_masters_walkover", { p_match_id: matchId, p_winner_id: winnerId, p_actor_id: user.id });
   if (error) return NextResponse.json({ error: error.code === "P0001" ? error.message : "The walkover could not be recorded." }, { status: 409 });
-  return NextResponse.json({ awarded: data });
+  const emails = await sendMastersWalkoverEmails(client, { matchId, winnerId, awarded: Number(data), actorId: user.id, actorEmail: superEmail })
+    .catch((error) => {
+      console.error("Masters walkover email preparation failed", { matchId, error });
+      return { accepted: 0, noEmail: 0, failed: 2 };
+    });
+  return NextResponse.json({ awarded: data, emails });
 }

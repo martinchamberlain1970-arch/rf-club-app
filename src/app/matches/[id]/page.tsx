@@ -1857,7 +1857,8 @@ export default function MatchPage() {
         if (!response.ok) throw new Error(result.error || "The walkover could not be recorded.");
         setMastersWalkoverRecorded(true);
         setMatch({ ...match, status: "complete", winner_player_id: winnerId });
-        setMessage(`Walkover awarded to ${winnerName}.`);
+        const { accepted = 0, noEmail = 0, failed = 0 } = result.emails ?? {};
+        setMessage(`Walkover awarded to ${winnerName}.${accepted ? ` ${accepted} of 2 emails accepted by Resend.` : ""}${noEmail ? ` ${noEmail} player${noEmail === 1 ? " has" : "s have"} no email address on file.` : ""}${failed ? ` ${failed} email${failed === 1 ? "" : "s"} could not be sent; the walkover is still saved.` : ""}`);
       } catch (error) {
         setMessage(error instanceof Error ? error.message : "The walkover could not be recorded.");
       } finally { setSaving(false); }
@@ -2926,7 +2927,7 @@ export default function MatchPage() {
                           const points = competition.sport_type === "snooker" ? "Neither player receives league points." : "The winner receives 3 league points; the other player receives 0. Awarded racks do not count towards rack difference.";
                           return <button key={side} type="button" onClick={() => setConfirmModal({
                             title: label,
-                            description: isMastersLeagueFixture ? `Award ${name} a ${mastersAwardScore} walkover for a genuine concession or no-show? ${points} No playing stats or Elo are recorded.` : isFixedRackLeague ? `Award all ${match.best_of} racks to ${name} for a no-show or late-arrival forfeit?` : `Award walkover to ${name}?`,
+                            description: isMastersLeagueFixture ? `Award ${name} a ${mastersAwardScore} walkover for a genuine concession or no-show? ${points} No playing stats or Elo are recorded. Both players will be emailed where an address is held.` : isFixedRackLeague ? `Award all ${match.best_of} racks to ${name} for a no-show or late-arrival forfeit?` : `Award walkover to ${name}?`,
                             confirmLabel: label,
                             onConfirm: async () => { setConfirmModal(null); await awardWalkover(side); },
                           })} disabled={saving} className={buttonSecondaryClass}>{label} ({name})</button>;
