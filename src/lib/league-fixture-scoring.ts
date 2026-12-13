@@ -13,8 +13,9 @@ export function leagueFixtureScoring(match: ScoringMatch, frames: ScoringFrame[]
     const awarded = walkover && match.winner_player_id === player ? (isSnooker ? 1 : 3) : 0;
     const framesWon = played.filter((frame) => player && frame.winner_player_id === player).length
       || (!frames.length && player && match.winner_player_id === player ? 1 : 0);
-    const tieBreak = isSnooker ? played.reduce((sum, frame) => sum + Number((side === 1 ? frame.team1_points : frame.team2_points) ?? 0), 0) : framesWon;
-    return { leaguePoints: framesWon + (isSnooker ? 0 : awarded), tieBreak, score: walkover ? awarded : isSnooker ? tieBreak : framesWon };
+    const leaguePoints = framesWon + (isSnooker ? 0 : awarded);
+    const tieBreak = isSnooker ? played.reduce((sum, frame) => sum + Number((side === 1 ? frame.team1_points : frame.team2_points) ?? 0), 0) : leaguePoints;
+    return { leaguePoints, tieBreak, score: walkover ? awarded : isSnooker ? tieBreak : framesWon };
   };
   return { walkover, one: scored(match.player1_id, 1), two: scored(match.player2_id, 2) };
 }

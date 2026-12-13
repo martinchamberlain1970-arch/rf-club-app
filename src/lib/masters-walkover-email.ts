@@ -28,7 +28,7 @@ export async function sendMastersWalkoverEmails(client: SupabaseClient, award: {
     return result?.status === "fulfilled" ? result.value : null;
   };
   const winnerName = candidateFor(award.winnerId)?.playerName || "The awarded winner";
-  const points = award.awarded === 3 ? "The winner receives 3 league points and their opponent receives none. Awarded racks do not count towards rack difference." : "Neither player receives any league points.";
+  const points = award.awarded === 3 ? "The winner is credited with three racks and the opponent with none. Each awarded rack counts as one point in the table and towards rack difference." : "Neither player receives any league points.";
   const attemptId = award.retry ? `retry-${award.retry.awardId}` : crypto.randomUUID();
   const retryPlayerIds = award.retry?.playerIds;
   const recipients = retryPlayerIds ? participants.filter((id) => retryPlayerIds.includes(id)) : participants;
@@ -47,7 +47,7 @@ export async function sendMastersWalkoverEmails(client: SupabaseClient, award: {
         : `Your opponent, ${winnerName}, was awarded a ${award.awarded}–0 walkover win.`;
       const token = entryByPlayer.get(playerId)?.fixture_access_token || candidate.fixtureAccessToken;
       const link = fixtureEmailUrl(award.matchId, !token, token);
-      const stats = "No played racks or frames, break statistics or Elo changes were recorded.";
+      const stats = "This was a walkover, so no break statistics are recorded and neither player’s Elo changes.";
       const text = `Hi ${candidate.firstName},\n\n${outcome}\n\nCompetition: ${candidate.competitionName}\n\n${points}\n${stats}\n\nView fixture: ${link}\n\nRack & Frame Information · Replies are not monitored.`;
       const html = brandedEmail({
         eyebrow: "Fixture outcome", title: "Walkover recorded", intro: `Hi ${candidate.firstName}, ${outcome}`,

@@ -41,7 +41,10 @@ test("Pool sends separate 3–0 notices through the system sender and uses each 
   assert.equal((await notify(3)).accepted, 2);
   assert.ok(sends.every((message) => message.fromAddress === undefined && message.replyTo === null));
   assert.match(sends[0].text, /3–0.*walkover/);
-  assert.match(sends[0].text, /3 league points/);
+  assert.match(sends[0].text, /three racks and the opponent with none/);
+  assert.match(sends[0].text, /one point in the table and towards rack difference/);
+  assert.doesNotMatch(sends[0].text, /league points/);
+  assert.match(sends[0].text, /neither player’s Elo changes/);
   assert.match(sends[0].text, /alice-link/);
   assert.doesNotMatch(sends[0].text, /bob-link/);
   assert.match(sends[1].text, /Your opponent, Alice/);

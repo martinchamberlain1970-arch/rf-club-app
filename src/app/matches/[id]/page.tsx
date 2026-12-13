@@ -2788,7 +2788,7 @@ export default function MatchPage() {
                 ) : null}
                 {isSavedMastersWalkover ? (
                   <div className="mt-2 space-y-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-                    <p className="font-semibold">Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "3 league points; no racks played."}</p>
+                    <p className="font-semibold">Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "Three racks awarded, one point per rack."} No Elo change.</p>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => router.push(canAdminManageMatch ? "/outstanding-fixtures" : "/my-fixtures")} className={buttonSecondaryClass}>Back to fixtures</button>
                       {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={retryWalkoverEmails}>Retry failed walkover emails</button> : null}
@@ -2965,7 +2965,7 @@ export default function MatchPage() {
                         {(!isMastersLeagueFixture || (admin.isSuper && ["pending", "in_progress"].includes(match.status))) && ([1, 2] as const).map((side) => {
                           const name = side === 1 ? teams.team1Label : teams.team2Label;
                           const label = isMastersLeagueFixture ? `Award ${mastersAwardScore} walkover` : isFixedRackLeague ? `Award ${match.best_of}-0 forfeit` : "Award walkover";
-                          const points = competition.sport_type === "snooker" ? "Neither player receives league points." : "The winner receives 3 league points; the other player receives 0. Awarded racks do not count towards rack difference.";
+                          const points = competition.sport_type === "snooker" ? "Neither player receives league points." : "The winner is credited with three racks and the opponent with none. Each awarded rack counts as one point in the table and towards rack difference.";
                           return <button key={side} type="button" onClick={() => setConfirmModal({
                             title: label,
                             description: isMastersLeagueFixture ? `Award ${name} a ${mastersAwardScore} walkover for a genuine concession or no-show? ${points} No playing stats or Elo are recorded. Both players will be emailed where an address is held.` : isFixedRackLeague ? `Award all ${match.best_of} racks to ${name} for a no-show or late-arrival forfeit?` : `Award walkover to ${name}?`,

@@ -75,7 +75,7 @@ export default function PublicLeaguePage() {
                   <div className="min-w-20 rounded-xl bg-slate-900 px-3 py-2 font-black text-white">{fixture.score ? (fixture.score.void && !fixture.voidedByWithdrawal ? "VOID" : `${fixture.score.player1} – ${fixture.score.player2}`) : "v"}</div>
                   <p className="font-bold">{fixture.player2}</p>
                 </div>
-                {fixture.walkover && fixture.score ? <p className="mt-2 text-center text-sm font-bold text-amber-900">Walkover · {data.competition.sport_type === "snooker" ? "no league points" : "3 league points to the winner"}</p> : null}
+                {fixture.walkover && fixture.score ? <p className="mt-2 text-center text-sm font-bold text-amber-900">Walkover · {data.competition.sport_type === "snooker" ? "no league points" : "three racks awarded, one point per rack"}</p> : null}
                 {!fixture.isReschedulePlaceholder && fixture.player2 !== "BYE" && data.competition.sport_type === "snooker" && data.competition.handicap_enabled ? <p className="mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-center text-sm font-bold text-sky-950">{formatMatchHandicapStart(fixture.player1, fixture.player2, fixture.team1HandicapStart, fixture.team2HandicapStart)}</p> : null}
                 {fixture.voidedByWithdrawal ? <p className="mt-2 text-center text-sm font-bold text-amber-900">Void — player withdrew. Does not count towards the league table.</p> : fixture.isReschedulePlaceholder ? (
                   <p className="mt-3 text-center text-sm font-bold text-amber-900">Rescheduled to {displayDate(fixture.rescheduledTo)} — results are entered against the fixture in its new week.</p>
