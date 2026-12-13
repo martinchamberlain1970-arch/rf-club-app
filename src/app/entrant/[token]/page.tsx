@@ -16,6 +16,7 @@ type Fixture = {
   opponentHandicapStart: number;
   opponent: { name: string; email: string | null; phone: string | null };
   outcome: "won" | "lost" | "void" | null;
+  walkover?: boolean;
   submission: { status: "pending" | "approved" | "rejected"; submittedAt: string; entrantScore: number; opponentScore: number } | null;
   comparison: "waiting" | "agreed" | "disputed" | null;
   opponentSubmission: { entrantScore: number; opponentScore: number } | null;
@@ -180,7 +181,7 @@ export default function EntrantFixturesPage() {
               </div>
               {fixture.openingBreaker ? <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">{fixture.entrantBreaksFirst ? "You break first" : `${fixture.openingBreaker} breaks first`}</p> : null}
               {isSnooker ? <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm font-semibold text-sky-950">Handicap start: {data.entrant.name} {fixture.entrantHandicapStart >= 0 ? "+" : ""}{fixture.entrantHandicapStart} · {fixture.opponent.name} {fixture.opponentHandicapStart >= 0 ? "+" : ""}{fixture.opponentHandicapStart}</div> : null}
-              {fixture.outcome ? <p className="mt-4 rounded-lg bg-slate-100 p-3 font-semibold capitalize text-slate-800">Fixture {fixture.outcome}</p> : null}
+              {fixture.outcome ? <p className="mt-4 rounded-lg bg-slate-100 p-3 font-semibold text-slate-800">{fixture.walkover ? `${fixture.outcome === "won" ? "Won" : "Lost"} by walkover (${isSnooker ? "1–0" : "3–0"})` : `Fixture ${fixture.outcome}`}</p> : null}
               {fixture.submission ? (
                 <p className={`mt-4 rounded-lg p-3 text-sm font-semibold ${fixture.submission.status === "rejected" ? "bg-red-50 text-red-800" : fixture.submission.status === "approved" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
                   Submitted {fixture.submission.entrantScore}–{fixture.submission.opponentScore} · {fixture.submission.status}

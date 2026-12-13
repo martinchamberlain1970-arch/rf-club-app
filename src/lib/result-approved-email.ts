@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getWelcomeCandidate } from "@/lib/competition-welcome";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
+import { leagueFixtureScoring, type ScoringFrame } from "@/lib/league-fixture-scoring";
 
 type ResultActor = { user: { id: string | null; email?: string | null }; role: string };
 type Standing = { playerId: string; name: string; played: number; won: number; lost: number; points: number; pointsFor: number; pointsAgainst: number; position?: number };
@@ -41,11 +42,11 @@ export async function sendApprovedResultEmails(client: SupabaseClient, matchId: 
   const matchIds = (matchesResult.data ?? []).map((row) => row.id);
   const [playersResult, framesResult] = await Promise.all([
     client.from("players").select("id,display_name,full_name").in("id", playerIds),
-    matchIds.length ? client.from("frames").select("match_id,winner_player_id,team1_points,team2_points").in("match_id", matchIds) : Promise.resolve({ data: [], error: null }),
+    matchIds.length ? client.from("frames").select("match_id,winner_player_id,masters_walkover_award,team1_points,team2_points").in("match_id", matchIds) : Promise.resolve({ data: [], error: null }),
   ]);
   if (playersResult.error || framesResult.error) throw new Error(playersResult.error?.message || framesResult.error?.message || "Result details could not be loaded.");
   const names = new Map((playersResult.data ?? []).map((player) => [player.id, player.full_name?.trim() || player.display_name]));
-  const framesByMatch = new Map<string, Array<{ winner_player_id: string | null; team1_points: number | null; team2_points: number | null }>>();
+  const framesByMatch = new Map<string, ScoringFrame[]>();
   for (const frame of framesResult.data ?? []) framesByMatch.set(frame.match_id, [...(framesByMatch.get(frame.match_id) ?? []), frame]);
 
   const standings = new Map<string, Standing>();
@@ -60,12 +61,10 @@ export async function sendApprovedResultEmails(client: SupabaseClient, matchId: 
     if (!one || !two) continue;
     one.played += 1; two.played += 1;
     const frames = framesByMatch.get(row.id) ?? [];
-    let scoreOne = frames.filter((frame) => frame.winner_player_id === row.player1_id).length;
-    let scoreTwo = frames.filter((frame) => frame.winner_player_id === row.player2_id).length;
-    if (!frames.length && row.winner_player_id) { scoreOne = row.winner_player_id === row.player1_id ? 1 : 0; scoreTwo = row.winner_player_id === row.player2_id ? 1 : 0; }
-    one.points += scoreOne; two.points += scoreTwo;
-    const forOne = competition.sport_type === "snooker" ? frames.reduce((total, frame) => total + Number(frame.team1_points ?? 0), 0) : scoreOne;
-    const forTwo = competition.sport_type === "snooker" ? frames.reduce((total, frame) => total + Number(frame.team2_points ?? 0), 0) : scoreTwo;
+    const scoring = leagueFixtureScoring(row, frames, competition.sport_type === "snooker");
+    one.points += scoring.one.leaguePoints; two.points += scoring.two.leaguePoints;
+    const forOne = scoring.one.tieBreak;
+    const forTwo = scoring.two.tieBreak;
     one.pointsFor += forOne; one.pointsAgainst += forTwo; two.pointsFor += forTwo; two.pointsAgainst += forOne;
     if (row.winner_player_id === row.player1_id) { one.won += 1; two.lost += 1; }
     else if (row.winner_player_id === row.player2_id) { two.won += 1; one.lost += 1; }

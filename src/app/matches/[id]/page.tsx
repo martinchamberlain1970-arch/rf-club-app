@@ -20,6 +20,7 @@ import MessageModal from "@/components/MessageModal";
 import { assignFixtureBookings, fixtureBookingLabel, type FixtureBooking } from "@/lib/fixture-bookings";
 import { formatMatchHandicapStart } from "@/lib/match-handicap";
 import { fixtureResultEntryState } from "@/lib/fixture-result-entry";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 type Match = {
   id: string;
@@ -96,6 +97,7 @@ type FrameRow = {
   break_and_run: boolean;
   run_out_against_break: boolean;
   is_walkover_award: boolean;
+  masters_walkover_award?: boolean;
   team1_points: number | null;
   team2_points: number | null;
   breaks_over_30_team1_values: number[] | null;
@@ -411,6 +413,7 @@ export default function MatchPage() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [competition, setCompetition] = useState<CompetitionSettings | null>(null);
   const [frames, setFrames] = useState<FrameInput[]>([]);
+  const [mastersWalkoverRecorded, setMastersWalkoverRecorded] = useState(false);
   const [loading, setLoading] = useState(() => Boolean(supabase));
   const [saving, setSaving] = useState(false);
   const [savingStage, setSavingStage] = useState<string | null>(null);
@@ -546,7 +549,7 @@ export default function MatchPage() {
         client
           .from("frames")
           .select(
-            "frame_number,winner_player_id,break_and_run,run_out_against_break,is_walkover_award,team1_points,team2_points,breaks_over_30_team1_values,breaks_over_30_team2_values,high_break_team1,high_break_team2"
+            "frame_number,winner_player_id,break_and_run,run_out_against_break,is_walkover_award,masters_walkover_award,team1_points,team2_points,breaks_over_30_team1_values,breaks_over_30_team2_values,high_break_team1,high_break_team2"
           )
           .eq("match_id", matchId)
           .order("frame_number", { ascending: true }),
@@ -602,6 +605,7 @@ export default function MatchPage() {
 
       const effectiveMatch = loadedMatch;
       const effectiveFrameRows = ((framesRes.data ?? []) as unknown) as FrameRow[];
+      setMastersWalkoverRecorded(effectiveFrameRows.some((row) => row.masters_walkover_award));
       const effectiveSubmissionRows = ((submissionsRes.data ?? []) as unknown) as ResultSubmission[];
       let effectiveRescheduleRows: LeagueRescheduleRequest[] = [];
       const sessionRes = await withOperationTimeout(client.auth.getSession(), "Checking your session", 12_000);
@@ -750,6 +754,8 @@ export default function MatchPage() {
     [match]
   );
   const isArchived = Boolean(match?.is_archived);
+  const isMastersLeagueFixture = competition?.competition_format === "league" && competition.league_schedule_mode !== "one_day" && isLegionMastersLeague(competition.name);
+  const mastersAwardScore = competition?.sport_type === "snooker" ? "1–0" : "3–0";
   const isVoidedMatch = Boolean(match?.status === "complete" && !match?.winner_player_id);
 
   const wins = useMemo(() => {
@@ -1828,6 +1834,28 @@ export default function MatchPage() {
       return;
     }
 
+    if (isMastersLeagueFixture) {
+      if (!admin.isSuper || !["pending", "in_progress"].includes(match.status)) return;
+      setSaving(true);
+      setMessage(null);
+      try {
+        const token = (await client.auth.getSession()).data.session?.access_token;
+        if (!token) throw new Error("Sign in again before awarding a walkover.");
+        const response = await fetch("/api/admin/masters-walkover", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ matchId: match.id, winnerId }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "The walkover could not be recorded.");
+        setMastersWalkoverRecorded(true);
+        setMatch({ ...match, status: "complete", winner_player_id: winnerId });
+        setMessage(`Walkover awarded to ${winnerName}.`);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "The walkover could not be recorded.");
+      } finally { setSaving(false); }
+      return;
+    }
+
     setSaving(true);
     setMessage(null);
 
@@ -2717,7 +2745,11 @@ export default function MatchPage() {
                     Table booked: {fixtureBookingLabel(fixtureBooking)}
                   </p>
                 ) : null}
-                {isByeMatch ? (
+                {mastersWalkoverRecorded && match.status === "complete" && match.winner_player_id ? (
+                  <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-950">
+                    Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "3 league points; no racks played."}
+                  </p>
+                ) : isByeMatch ? (
                   <p className="mt-2 text-sm text-slate-700">This match is a BYE. The Winner auto-advanced.</p>
                 ) : (
                   canAdminManageMatch ? (
@@ -2880,46 +2912,17 @@ export default function MatchPage() {
                         <button type="button" onClick={saveResult} disabled={saving || !canSaveResult} className={buttonSuccessClass}>
                           {saving ? savingStage ?? "Saving…" : "Save + Complete Match"}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmModal({
-                              title: isFixedRackLeague ? `Award ${match.best_of}-0 Forfeit` : "Award Walkover",
-                              description: isFixedRackLeague
-                                ? `Award all ${match.best_of} racks to ${teams.team1Label} for a no-show or late-arrival forfeit?`
-                                : `Award walkover to ${teams.team1Label}?`,
-                              confirmLabel: isFixedRackLeague ? `Award ${match.best_of}-0` : "Award",
-                              onConfirm: async () => {
-                                await awardWalkover(1);
-                                setConfirmModal(null);
-                              },
-                            })
-                          }
-                          disabled={saving}
-                          className={buttonSecondaryClass}
-                        >
-                          {isFixedRackLeague ? `Award ${match.best_of}-0 forfeit` : "Award walkover"} ({teams.team1Label})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmModal({
-                              title: isFixedRackLeague ? `Award ${match.best_of}-0 Forfeit` : "Award Walkover",
-                              description: isFixedRackLeague
-                                ? `Award all ${match.best_of} racks to ${teams.team2Label} for a no-show or late-arrival forfeit?`
-                                : `Award walkover to ${teams.team2Label}?`,
-                              confirmLabel: isFixedRackLeague ? `Award ${match.best_of}-0` : "Award",
-                              onConfirm: async () => {
-                                await awardWalkover(2);
-                                setConfirmModal(null);
-                              },
-                            })
-                          }
-                          disabled={saving}
-                          className={buttonSecondaryClass}
-                        >
-                          {isFixedRackLeague ? `Award ${match.best_of}-0 forfeit` : "Award walkover"} ({teams.team2Label})
-                        </button>
+                        {(!isMastersLeagueFixture || (admin.isSuper && ["pending", "in_progress"].includes(match.status))) && ([1, 2] as const).map((side) => {
+                          const name = side === 1 ? teams.team1Label : teams.team2Label;
+                          const label = isMastersLeagueFixture ? `Award ${mastersAwardScore} walkover` : isFixedRackLeague ? `Award ${match.best_of}-0 forfeit` : "Award walkover";
+                          const points = competition.sport_type === "snooker" ? "Neither player receives league points." : "The winner receives 3 league points; the other player receives 0. Awarded racks do not count towards rack difference.";
+                          return <button key={side} type="button" onClick={() => setConfirmModal({
+                            title: label,
+                            description: isMastersLeagueFixture ? `Award ${name} a ${mastersAwardScore} walkover for a genuine concession or no-show? ${points} No playing stats or Elo are recorded.` : isFixedRackLeague ? `Award all ${match.best_of} racks to ${name} for a no-show or late-arrival forfeit?` : `Award walkover to ${name}?`,
+                            confirmLabel: label,
+                            onConfirm: async () => { setConfirmModal(null); await awardWalkover(side); },
+                          })} disabled={saving} className={buttonSecondaryClass}>{label} ({name})</button>;
+                        })}
                       </>
                     ) : (
                       <button

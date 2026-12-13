@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { legionMastersCupName } from "@/lib/legion-masters";
 import { sendCompetitionWelcome } from "@/lib/competition-welcome";
+import { leagueFixtureScoring, type ScoringFrame } from "@/lib/league-fixture-scoring";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -14,7 +15,7 @@ type MatchRow = {
   player2_id: string | null;
   winner_player_id: string | null;
 };
-type FrameRow = { match_id: string; winner_player_id: string | null };
+type FrameRow = ScoringFrame & { match_id: string };
 
 export async function POST(request: NextRequest) {
   if (!supabaseUrl || !serviceRoleKey) return NextResponse.json({ error: "Server is not configured." }, { status: 500 });
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Every league fixture must be completed or voided before creating the Masters Cup." }, { status: 409 });
   }
 
-  const frameResult = await client.from("frames").select("match_id,winner_player_id").in("match_id", playedFixtures.map((match) => match.id));
+  const frameResult = await client.from("frames").select("match_id,winner_player_id,masters_walkover_award").in("match_id", playedFixtures.map((match) => match.id));
   if (frameResult.error) return NextResponse.json({ error: frameResult.error.message }, { status: 400 });
   const frames = (frameResult.data ?? []) as FrameRow[];
   const framesByMatch = new Map<string, FrameRow[]>();
@@ -91,9 +92,11 @@ export async function POST(request: NextRequest) {
     const left = stats.get(match.player1_id);
     const right = stats.get(match.player2_id);
     if (!left || !right) continue;
-    for (const frame of framesByMatch.get(match.id) ?? []) {
-      if (frame.winner_player_id === match.player1_id) left.points += 1;
-      if (frame.winner_player_id === match.player2_id) right.points += 1;
+    const frames = framesByMatch.get(match.id) ?? [];
+    if (frames.length) {
+      const scoring = leagueFixtureScoring(match, frames, source.sport_type === "snooker");
+      left.points += scoring.one.leaguePoints;
+      right.points += scoring.two.leaguePoints;
     }
     if (match.winner_player_id === match.player1_id) {
       left.won += 1;

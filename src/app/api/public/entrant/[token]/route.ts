@@ -56,7 +56,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   const playerIds = entries.map((item) => item.player_id);
   const signupIds = entries.map((item) => item.public_signup_id).filter(Boolean) as string[];
   const matchIds = (matchesResult.data ?? []).map((match) => match.id);
-  const [playersResult, contactsResult, signupsResult, usersResult, submissionsResult] = await Promise.all([
+  const [playersResult, contactsResult, signupsResult, usersResult, submissionsResult, walkoversResult] = await Promise.all([
     client.from("players").select("id,display_name,full_name").in("id", playerIds),
     client.from("competition_entry_contacts").select("competition_entry_id,email,phone").in("competition_entry_id", entries.map((item) => item.id)),
     signupIds.length ? client.from("public_competition_signups").select("id,email,phone").in("id", signupIds) : Promise.resolve({ data: [], error: null }),
@@ -64,11 +64,15 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     matchIds.length
       ? client.from("result_submissions").select("id,match_id,competition_entry_id,status,submitted_at,team1_score,team2_score").in("match_id", matchIds).order("submitted_at", { ascending: false })
       : Promise.resolve({ data: [], error: null }),
+    matchIds.length
+      ? client.from("frames").select("match_id").in("match_id", matchIds).eq("masters_walkover_award", true)
+      : Promise.resolve({ data: [], error: null }),
   ]);
-  const loadError = playersResult.error || contactsResult.error || signupsResult.error || usersResult.error || submissionsResult.error;
+  const loadError = playersResult.error || contactsResult.error || signupsResult.error || usersResult.error || submissionsResult.error || walkoversResult.error;
   if (loadError) return NextResponse.json({ error: loadError.message }, { status: 400 });
 
   const players = new Map((playersResult.data ?? []).map((player) => [player.id, player]));
+  const walkoverMatchIds = new Set((walkoversResult.data ?? []).map((frame) => frame.match_id));
   const entryByPlayer = new Map(entries.map((item) => [item.player_id, item]));
   const contacts = new Map((contactsResult.data ?? []).map((contact) => [contact.competition_entry_id, contact]));
   const signups = new Map((signupsResult.data ?? []).map((item) => [item.id, item]));
@@ -117,6 +121,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
         phone: override?.phone || opponentSignup?.phone || null,
       },
       outcome: match.status === "complete" ? (match.winner_player_id ? (match.winner_player_id === entry.player_id ? "won" : "lost") : "void") : null,
+      walkover: match.status === "complete" && Boolean(match.winner_player_id) && walkoverMatchIds.has(match.id),
       submission: ownSubmission ? {
         status: ownSubmission.status,
         submittedAt: ownSubmission.submitted_at,

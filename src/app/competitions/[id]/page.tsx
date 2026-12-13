@@ -13,6 +13,7 @@ import { calculateSnookerHandicapStarts, MAX_SNOOKER_START } from "@/lib/snooker
 import { isLegionMastersLeague } from "@/lib/legion-masters";
 import { getLeagueFixtureDeadline, getLeagueFixtureDeadlineTime } from "@/lib/league-deadline";
 import { formatMatchHandicapStart } from "@/lib/match-handicap";
+import { leagueFixtureScoring } from "@/lib/league-fixture-scoring";
 
 type Competition = {
   id: string;
@@ -127,6 +128,7 @@ type ResultSubmission = {
 type Frame = {
   match_id: string;
   winner_player_id: string | null;
+  masters_walkover_award: boolean;
   team1_points: number | null;
   team2_points: number | null;
 };
@@ -869,7 +871,7 @@ export default function CompetitionPage() {
           .order("round_no")
           .order("match_no"),
         client.from("players").select("id,display_name,full_name,snooker_handicap").eq("is_archived", false),
-        client.from("frames").select("match_id,winner_player_id,team1_points,team2_points"),
+        client.from("frames").select("match_id,winner_player_id,masters_walkover_award,team1_points,team2_points"),
         client.from("app_users").select("id,linked_player_id").not("linked_player_id", "is", null),
       ]);
       if (!active) return;
@@ -1224,7 +1226,7 @@ export default function CompetitionPage() {
       .order("round_no")
       .order("match_no");
     if (reload.data) setMatches(reload.data as Match[]);
-    const frameReload = await client.from("frames").select("match_id,winner_player_id,team1_points,team2_points");
+    const frameReload = await client.from("frames").select("match_id,winner_player_id,masters_walkover_award,team1_points,team2_points");
     if (frameReload.data) setFrames(frameReload.data as Frame[]);
   };
 
@@ -1691,27 +1693,14 @@ export default function CompetitionPage() {
       row1.played += 1;
       if (row2) row2.played += 1;
       const matchFrames = framesByMatch.get(match.id) ?? [];
-      let player1Frames = 0;
-      let player2Frames = 0;
-      for (const frame of matchFrames) {
-        if (frame.winner_player_id === match.player1_id) player1Frames += 1;
-        if (row2 && frame.winner_player_id === match.player2_id) player2Frames += 1;
-      }
-      if (!matchFrames.length && match.winner_player_id) {
-        if (match.winner_player_id === match.player1_id) player1Frames = 1;
-        if (row2 && match.winner_player_id === match.player2_id) player2Frames = 1;
-      }
-      row1.points += player1Frames;
-      const player1PointsFor = competition.sport_type === "snooker"
-        ? matchFrames.reduce((total, frame) => total + Number(frame.team1_points ?? 0), 0)
-        : player1Frames;
-      const player2PointsFor = competition.sport_type === "snooker"
-        ? matchFrames.reduce((total, frame) => total + Number(frame.team2_points ?? 0), 0)
-        : player2Frames;
+      const { one, two } = leagueFixtureScoring(match, matchFrames, competition.sport_type === "snooker");
+      row1.points += one.leaguePoints;
+      const player1PointsFor = one.tieBreak;
+      const player2PointsFor = two.tieBreak;
       row1.pointsFor += player1PointsFor;
       row1.pointsAgainst += player2PointsFor;
       if (row2) {
-        row2.points += player2Frames;
+        row2.points += two.leaguePoints;
         row2.pointsFor += player2PointsFor;
         row2.pointsAgainst += player1PointsFor;
       }

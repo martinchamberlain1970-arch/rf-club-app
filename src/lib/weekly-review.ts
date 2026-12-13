@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { leagueFixtureScoring, type ScoringFrame } from "@/lib/league-fixture-scoring";
 
 export type WeeklyReviewResult = {
   matchId: string;
@@ -71,7 +72,8 @@ function buildTable(
   playerIds: string[],
   nameById: Map<string, string>,
   matches: MatchRow[],
-  framesByMatch: Map<string, Array<{ winner_player_id: string | null }>>
+  framesByMatch: Map<string, ScoringFrame[]>,
+  snooker: boolean,
 ) {
   const stats = new Map(playerIds.map((playerId) => [playerId, { playerId, playerName: nameById.get(playerId) ?? "Player", played: 0, won: 0, lost: 0, voided: 0, points: 0 }]));
   for (const match of matches) {
@@ -82,8 +84,11 @@ function buildTable(
     player1.played += 1;
     player2.played += 1;
     const frames = framesByMatch.get(match.id) ?? [];
-    player1.points += frames.filter((frame) => frame.winner_player_id === match.player1_id).length;
-    player2.points += frames.filter((frame) => frame.winner_player_id === match.player2_id).length;
+    if (frames.length) {
+      const scoring = leagueFixtureScoring(match, frames, snooker);
+      player1.points += scoring.one.leaguePoints;
+      player2.points += scoring.two.leaguePoints;
+    }
     if (!match.winner_player_id) {
       player1.voided += 1;
       player2.voided += 1;
@@ -113,16 +118,17 @@ export async function buildWeeklyReview(client: SupabaseClient, competitionId: s
   const matchIds = matches.map((match) => match.id);
   const [playersResult, framesResult] = await Promise.all([
     playerIds.length ? client.from("players").select("id,display_name,full_name,rating_pool,rating_snooker").in("id", playerIds) : Promise.resolve({ data: [], error: null }),
-    matchIds.length ? client.from("frames").select("match_id,winner_player_id,is_walkover_award").in("match_id", matchIds) : Promise.resolve({ data: [], error: null }),
+    matchIds.length ? client.from("frames").select("match_id,winner_player_id,is_walkover_award,masters_walkover_award").in("match_id", matchIds) : Promise.resolve({ data: [], error: null }),
   ]);
   if (playersResult.error || framesResult.error) throw new Error(playersResult.error?.message || framesResult.error?.message || "Weekly review details could not be loaded.");
   const players = playersResult.data ?? [];
   const nameById = new Map(players.map((player) => [player.id, player.full_name?.trim() || player.display_name]));
   const currentRatingById = new Map(players.map((player) => [player.id, Number(competition.sport_type === "snooker" ? player.rating_snooker ?? 1000 : player.rating_pool ?? 1000)]));
-  const framesByMatch = new Map<string, Array<{ winner_player_id: string | null }>>();
+  const framesByMatch = new Map<string, ScoringFrame[]>();
+  const snooker = competition.sport_type === "snooker";
   for (const frame of framesResult.data ?? []) {
-    if (frame.is_walkover_award) continue;
-    framesByMatch.set(frame.match_id, [...(framesByMatch.get(frame.match_id) ?? []), { winner_player_id: frame.winner_player_id }]);
+    if (frame.is_walkover_award && !frame.masters_walkover_award) continue;
+    framesByMatch.set(frame.match_id, [...(framesByMatch.get(frame.match_id) ?? []), frame]);
   }
 
   const weekMatches = matches.filter((match) => Boolean(match.scheduled_for && match.scheduled_for >= weekStart && match.scheduled_for <= weekEnd && match.player1_id !== match.player2_id));
@@ -130,8 +136,9 @@ export async function buildWeeklyReview(client: SupabaseClient, competitionId: s
   const results: WeeklyReviewResult[] = completed.flatMap((match) => {
     if (!match.player1_id || !match.player2_id) return [];
     const frames = framesByMatch.get(match.id) ?? [];
-    const score1 = frames.filter((frame) => frame.winner_player_id === match.player1_id).length;
-    const score2 = frames.filter((frame) => frame.winner_player_id === match.player2_id).length;
+    const walkover = leagueFixtureScoring(match, frames, snooker);
+    const score1 = walkover.walkover ? walkover.one.score : frames.filter((frame) => frame.winner_player_id === match.player1_id).length;
+    const score2 = walkover.walkover ? walkover.two.score : frames.filter((frame) => frame.winner_player_id === match.player2_id).length;
     const delta1 = Number(match.rating_delta_team1 ?? 0);
     const delta2 = Number(match.rating_delta_team2 ?? 0);
     const current1 = currentRatingById.get(match.player1_id) ?? 1000;
@@ -166,7 +173,7 @@ export async function buildWeeklyReview(client: SupabaseClient, competitionId: s
       expected2Pct: Math.round((1 - expected1) * 100),
       expectedFavourite: expected1 >= 0.5 ? player1 : player2,
       actualWinner,
-      upset: Boolean(actualWinner && winnerExpected < 0.5),
+      upset: Boolean(!walkover.walkover && actualWinner && winnerExpected < 0.5),
       estimatedExpectation,
     }];
   });
@@ -197,8 +204,8 @@ export async function buildWeeklyReview(client: SupabaseClient, competitionId: s
 
   const beforeMatches = matches.filter((match) => Boolean(match.scheduled_for && match.scheduled_for < weekStart));
   const throughMatches = matches.filter((match) => Boolean(match.scheduled_for && match.scheduled_for <= weekEnd));
-  const beforeTable = buildTable(playerIds, nameById, beforeMatches, framesByMatch);
-  const throughTable = buildTable(playerIds, nameById, throughMatches, framesByMatch);
+  const beforeTable = buildTable(playerIds, nameById, beforeMatches, framesByMatch, snooker);
+  const throughTable = buildTable(playerIds, nameById, throughMatches, framesByMatch, snooker);
   const previousPosition = new Map(beforeTable.map((row, index) => [row.playerId, index + 1]));
   const table = throughTable.map((row, index) => {
     const prior = previousPosition.get(row.playerId) ?? null;

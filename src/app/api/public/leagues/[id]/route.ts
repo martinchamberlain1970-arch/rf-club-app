@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
+import { leagueFixtureScoring, type ScoringFrame } from "@/lib/league-fixture-scoring";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixturePlayingDates } from "@/lib/league-deadline";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -58,7 +59,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       ? client.from("players").select("id,display_name,full_name").in("id", displayPlayerIds)
       : Promise.resolve({ data: [], error: null }),
     matchIds.length
-      ? client.from("frames").select("match_id,winner_player_id,is_walkover_award,team1_points,team2_points").in("match_id", matchIds)
+      ? client.from("frames").select("match_id,winner_player_id,masters_walkover_award,team1_points,team2_points").in("match_id", matchIds)
       : Promise.resolve({ data: [], error: null }),
     matchIds.length
       ? client
@@ -83,7 +84,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   const leagueMatches = (matchesResult.data ?? []).filter((match) => (
     competition.league_schedule_mode !== "one_day" || (match.round_no ?? 1) <= roundRobinRoundCount
   ));
-  const framesByMatch = new Map<string, Array<{ winner_player_id: string | null; is_walkover_award: boolean; team1_points: number | null; team2_points: number | null }>>();
+  const framesByMatch = new Map<string, ScoringFrame[]>();
   for (const frame of framesResult.data ?? []) {
     framesByMatch.set(frame.match_id, [...(framesByMatch.get(frame.match_id) ?? []), frame]);
   }
@@ -100,20 +101,11 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     player1.played += 1;
     player2.played += 1;
     const frames = framesByMatch.get(match.id) ?? [];
-    let player1Score = frames.filter((frame) => frame.winner_player_id === match.player1_id).length;
-    let player2Score = frames.filter((frame) => frame.winner_player_id === match.player2_id).length;
-    if (!frames.length && match.winner_player_id) {
-      player1Score = match.winner_player_id === match.player1_id ? 1 : 0;
-      player2Score = match.winner_player_id === match.player2_id ? 1 : 0;
-    }
-    player1.points += player1Score;
-    player2.points += player2Score;
-    const player1PointsFor = competition.sport_type === "snooker"
-      ? frames.reduce((total, frame) => total + Number(frame.team1_points ?? 0), 0)
-      : player1Score;
-    const player2PointsFor = competition.sport_type === "snooker"
-      ? frames.reduce((total, frame) => total + Number(frame.team2_points ?? 0), 0)
-      : player2Score;
+    const { one, two } = leagueFixtureScoring(match, frames, competition.sport_type === "snooker");
+    player1.points += one.leaguePoints;
+    player2.points += two.leaguePoints;
+    const player1PointsFor = one.tieBreak;
+    const player2PointsFor = two.tieBreak;
     player1.pointsFor += player1PointsFor;
     player1.pointsAgainst += player2PointsFor;
     player2.pointsFor += player2PointsFor;
@@ -145,12 +137,9 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   }
   const toFixture = (match: (typeof leagueMatches)[number], voidedByWithdrawal = false) => {
     const frames = framesByMatch.get(match.id) ?? [];
-    const player1Score = competition.sport_type === "snooker"
-      ? frames.reduce((total, frame) => total + Number(frame.team1_points ?? 0), 0)
-      : frames.filter((frame) => frame.winner_player_id === match.player1_id).length;
-    const player2Score = competition.sport_type === "snooker"
-      ? frames.reduce((total, frame) => total + Number(frame.team2_points ?? 0), 0)
-      : frames.filter((frame) => frame.winner_player_id === match.player2_id).length;
+    const scoring = leagueFixtureScoring(match, frames, competition.sport_type === "snooker");
+    const player1Score = frames.length ? scoring.one.score : 0;
+    const player2Score = frames.length ? scoring.two.score : 0;
     const isBye = match.status === "bye" || Boolean(match.player1_id && match.player1_id === match.player2_id);
     const reschedule = approvedRescheduleByMatch.get(match.id);
     const dayDifference = reschedule
@@ -179,6 +168,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       team1HandicapStart: Number(match.team1_handicap_start ?? 0),
       team2HandicapStart: Number(match.team2_handicap_start ?? 0),
       score: match.status === "complete" && !isBye ? { player1: player1Score, player2: player2Score, void: voidedByWithdrawal || !match.winner_player_id } : null,
+      walkover: match.status === "complete" && !voidedByWithdrawal && scoring.walkover,
       voidedByWithdrawal,
       isReschedulePlaceholder: false,
       rescheduledFrom: reschedule?.original_scheduled_for ?? null,
