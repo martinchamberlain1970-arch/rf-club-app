@@ -23,6 +23,7 @@ import { fixtureResultEntryState } from "@/lib/fixture-result-entry";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
 import PlayingExceptionForm from "@/components/PlayingExceptionForm";
 import WalkoverRequestForm from "@/components/WalkoverRequestForm";
+import { walkoverReturnPath } from "@/lib/walkover-return";
 
 type Match = {
   id: string;
@@ -856,7 +857,8 @@ export default function MatchPage() {
   const approvedRescheduleWeek = deadlinePolicy?.reschedule?.approvedWeek ?? rescheduleRequests.find((request) => request.status === "approved")?.requested_scheduled_for;
   const rescheduleTargetDates = deadlinePolicy?.reschedule?.availableWeeks ?? [];
   const latestRescheduleForMatch = useMemo(() => rescheduleRequests[0] ?? null, [rescheduleRequests]);
-  const canAdminEditFrames = Boolean(!isByeMatch && !isArchived && canAdminManageMatch && !adminReviewOnly);
+  const isSavedMastersWalkover = Boolean(mastersWalkoverRecorded && match?.status === "complete" && match.winner_player_id);
+  const canAdminEditFrames = Boolean(!isByeMatch && !isArchived && canAdminManageMatch && !adminReviewOnly && !isSavedMastersWalkover);
   const canParticipantEditFrames = Boolean(
     !admin.loading &&
       !canAdminManageMatch &&
@@ -1858,8 +1860,7 @@ export default function MatchPage() {
         if (!response.ok) throw new Error(result.error || "The walkover could not be recorded.");
         setMastersWalkoverRecorded(true);
         setMatch({ ...match, status: "complete", winner_player_id: winnerId });
-        const { accepted = 0, noEmail = 0, failed = 0 } = result.emails ?? {};
-        setMessage(`Walkover awarded to ${winnerName}.${accepted ? ` ${accepted} of 2 emails accepted by Resend.` : ""}${noEmail ? ` ${noEmail} player${noEmail === 1 ? " has" : "s have"} no email address on file.` : ""}${failed ? ` ${failed} email${failed === 1 ? "" : "s"} could not be sent; the walkover is still saved.` : ""}`);
+        router.replace(walkoverReturnPath(result.awarded, result.emails));
       } catch (error) {
         setMessage(error instanceof Error ? error.message : "The walkover could not be recorded.");
       } finally { setSaving(false); }
@@ -2042,6 +2043,7 @@ export default function MatchPage() {
       )
     );
     setMatch((prev) => (prev ? { ...prev, status: "pending", winner_player_id: null } : prev));
+    setMastersWalkoverRecorded(false);
     setConfirmEditComplete(true);
     setSaving(false);
     setInfoModal({ title: "Fixture Reopened", description: "This fixture has been reopened for correction." });
@@ -2695,7 +2697,7 @@ export default function MatchPage() {
                 </p>
                 {isFixedRackLeague ? (
                   <p className="mt-2 rounded-lg border border-lime-200 bg-lime-50 px-3 py-2 text-sm text-lime-950">
-                    Fixture weeks start on Monday at 1pm. See the playing and submission cut-offs below. A genuine no-show or arrival more than 15 minutes late can be awarded {match.best_of}-0 by the organiser. If neither player made sufficient effort, void the fixture for no points.
+                    Fixture weeks start on Monday at 1pm. See the playing and submission cut-offs below. {isMastersLeagueFixture ? "The Super User may award a 3–0 walkover for a genuine concession or no-show." : `A genuine no-show or arrival more than 15 minutes late can be awarded ${match.best_of}-0 by the organiser.`} If neither player made sufficient effort, the fixture can be voided with no points.
                   </p>
                 ) : null}
                 {fixtureContacts.length ? (
@@ -2759,10 +2761,17 @@ export default function MatchPage() {
                     Table booked: {fixtureBookingLabel(fixtureBooking)}
                   </p>
                 ) : null}
-                {mastersWalkoverRecorded && match.status === "complete" && match.winner_player_id ? (
-                  <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-950">
-                    Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "3 league points; no racks played."}
-                  </p>
+                {isSavedMastersWalkover ? (
+                  <div className="mt-2 space-y-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+                    <p className="font-semibold">Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "3 league points; no racks played."}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => router.push(canAdminManageMatch ? "/outstanding-fixtures" : "/my-fixtures")} className={buttonSecondaryClass}>Back to fixtures</button>
+                      {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={() => setConfirmModal({
+                        title: "Reopen saved walkover?", description: "This removes the awarded result and reopens the fixture for correction.", confirmLabel: "Reopen fixture",
+                        onConfirm: async () => { setConfirmModal(null); await reopenFixtureAsSuperUser(); },
+                      })}>Reopen fixture</button> : null}
+                    </div>
+                  </div>
                 ) : isByeMatch ? (
                   <p className="mt-2 text-sm text-slate-700">This match is a BYE. The Winner auto-advanced.</p>
                 ) : (

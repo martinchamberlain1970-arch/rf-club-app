@@ -14,6 +14,7 @@ import { isSundayLastChance } from "@/lib/fixture-last-chance";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
 import { outstandingFixtureWeekBounds, outstandingFixtureWeekBucket } from "@/lib/outstanding-fixture-weeks";
 import PlayingExceptionForm from "@/components/PlayingExceptionForm";
+import { walkoverReturnNotice } from "@/lib/walkover-return";
 
 type CompetitionRow = {
   id: string;
@@ -106,11 +107,12 @@ export default function OutstandingFixturesPage() {
 }
 
 function OutstandingFixturesEntry() {
-  const initialStatus = useSearchParams().get("status") === "decision_due" ? "decision_due" : "all";
-  return <OutstandingFixtures key={initialStatus} initialStatus={initialStatus} />;
+  const params = useSearchParams();
+  const initialStatus = params.get("status") === "decision_due" ? "decision_due" : "all";
+  return <OutstandingFixtures key={params.toString()} initialStatus={initialStatus} initialNotice={walkoverReturnNotice(params)} />;
 }
 
-function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decision_due" }) {
+function OutstandingFixtures({ initialStatus, initialNotice }: { initialStatus: "all" | "decision_due"; initialNotice: string | null }) {
   const admin = useAdminStatus();
   const canManage = admin.isAdmin || admin.isSuper;
   const [competitions, setCompetitions] = useState<CompetitionRow[]>([]);
@@ -130,7 +132,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
   const [exceptionFixture, setExceptionFixture] = useState<OutstandingFixture | null>(null);
   const [exceptionBusy, setExceptionBusy] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice);
   const [catchUpBusy, setCatchUpBusy] = useState(false);
   const [catchUpPreview, setCatchUpPreview] = useState<{ ready: number; noEmail: number; alreadySent: number; totalPlayers: number } | null>(null);
   const showCatchUp = admin.isSuper && Date.now() >= Date.parse("2026-12-08T00:00:00Z") && Date.now() < Date.parse("2026-12-14T00:00:00Z");
@@ -476,7 +478,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
             actions={<Link href="/fixtures/outstanding" className="rounded-xl border border-teal-700 bg-teal-700 px-3 py-2 text-sm font-bold text-white hover:bg-teal-800">Public view</Link>}
           />
 
-          {notice ? <section className="flex items-start justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sky-950 shadow-sm"><p>{notice}</p><button type="button" onClick={() => setNotice(null)} className="font-bold">Close</button></section> : null}
+          {notice && canManage ? <section role="status" className="flex items-start justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sky-950 shadow-sm"><p>{notice}</p><button type="button" onClick={() => setNotice(null)} className="font-bold">Close</button></section> : null}
 
           {exceptionFixture ? <section className="rounded-2xl border-2 border-indigo-300 bg-indigo-50 p-5 shadow-sm">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Exceptional playing deadline</p>
