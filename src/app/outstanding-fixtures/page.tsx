@@ -9,6 +9,8 @@ import { logAudit } from "@/lib/audit";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureWalkoverReviewUntil, hasLeagueFixtureTransitionGrace } from "@/lib/league-deadline";
 import { resultSubmittedRescheduleNote } from "@/lib/reschedule-result-guard";
 import { supabase } from "@/lib/supabase";
+import { isSundayLastChance } from "@/lib/fixture-last-chance";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 type CompetitionRow = {
   id: string;
@@ -310,7 +312,7 @@ export default function OutstandingFixturesPage() {
     setContactsByMatch((current) => ({ ...current, [matchId]: (body.contacts ?? []) as FixtureContact[] }));
   };
 
-  const sendEmailReminders = async (matchId: string) => {
+  const sendEmailReminders = async (matchId: string, lastChanceOnly = false) => {
     const client = supabase;
     if (!client) return;
     setReminderBusyId(matchId);
@@ -319,7 +321,7 @@ export default function OutstandingFixturesPage() {
     const response = await fetch("/api/admin/fixture-reminders", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ matchId }),
+      body: JSON.stringify({ matchId, lastChanceOnly }),
     });
     const body = await response.json().catch(() => ({}));
     setReminderBusyId(null);
@@ -534,6 +536,7 @@ export default function OutstandingFixturesPage() {
                   {visibleFixtures.map((fixture) => {
                     const decisionDue = fixture.decisionDue;
                     const pendingReschedule = fixture.reschedule?.status === "pending";
+                    const lastChance = isLegionMastersLeague(fixture.competition.name) && isSundayLastChance(new Date(), fixture.deadline);
                     const approvedReschedule = fixture.reschedule?.status === "approved";
                     const workflowLabel = decisionDue
                       ? "Deadline passed · ready to void"
@@ -600,7 +603,7 @@ export default function OutstandingFixturesPage() {
                             {fixture.deadlineException ? <button type="button" disabled={exceptionBusy} onClick={() => void removeDeadlineException(fixture)} className="rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900 disabled:opacity-50">Remove exception</button> : <button type="button" onClick={() => { setExceptionFixture(fixture); setExceptionUntil(""); setExceptionReason(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-900">Grant exception</button>}
                             <Link href={`/matches/${fixture.match.id}`} className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-teal-800">{fixture.overdue ? "Review, reschedule or decide" : "Open fixture"}</Link>
                             {pendingReschedule && admin.isSuper ? <><button type="button" disabled={rescheduleBusyId === fixture.reschedule?.id} onClick={() => void reviewReschedule(fixture, "approved")} className="rounded-xl border border-violet-700 bg-violet-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Approve new week</button><button type="button" disabled={rescheduleBusyId === fixture.reschedule?.id} onClick={() => void reviewReschedule(fixture, "rejected")} className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-900 disabled:opacity-50">Reject request</button></> : null}
-                            <button type="button" disabled={reminderBusyId === fixture.match.id} onClick={() => void sendEmailReminders(fixture.match.id)} className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-2 text-sm font-bold text-sky-900 disabled:opacity-50">{reminderBusyId === fixture.match.id ? "Sending…" : "Email both players"}</button>
+                            <button type="button" disabled={reminderBusyId === fixture.match.id || (lastChance && pendingReschedule)} onClick={() => void sendEmailReminders(fixture.match.id, lastChance)} className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-2 text-sm font-bold text-sky-900 disabled:opacity-50">{reminderBusyId === fixture.match.id ? "Sending…" : lastChance ? "Email last-chance reminder" : "Email both players"}</button>
                             <button type="button" disabled={contactLoadingId === fixture.match.id} onClick={() => void loadContacts(fixture.match.id)} className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-900 disabled:opacity-50">{contactLoadingId === fixture.match.id ? "Loading…" : contacts ? "Hide WhatsApp options" : "WhatsApp players"}</button>
                           </div>
                           {contacts ? <div className="mt-3 grid gap-2 sm:grid-cols-2">{contacts.map((contact) => {

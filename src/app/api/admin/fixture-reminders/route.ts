@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { fixtureEmailUrl, myFixturesUrl } from "@/lib/fixture-email-links";
+import { isSundayLastChance } from "@/lib/fixture-last-chance";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { sendPushToUserIds } from "@/lib/push-server";
 
@@ -126,12 +129,30 @@ export async function POST(request: NextRequest) {
   const actionText = overdue
     ? "Please open the fixture now. If no result or valid reschedule is recorded by the final playing deadline, the fixture will be voided and neither player will receive points."
     : `Please arrange and complete the fixture by ${formatDeadline(finalDeadline)}. If you agree a permitted different week, submit the reschedule request in Rack & Frame so the organiser can approve it.`;
-  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://rf-club-app.vercel.app").replace(/\/$/, "");
+  const lastChance = isLegionMastersLeague(competitionName) && isSundayLastChance(new Date(), finalDeadline);
+  if (body?.lastChanceOnly === true && !lastChance) return NextResponse.json({ error: "This fixture is no longer due today." }, { status: 409 });
+  const alreadySent = new Set<string>();
+  if (lastChance) {
+    const [results, requests, prior] = await Promise.all([
+      auth.client.from("result_submissions").select("id").eq("match_id", matchId).in("status", ["pending", "approved"]).limit(1),
+      auth.client.from("league_reschedule_requests").select("id").eq("match_id", matchId).eq("status", "pending").limit(1),
+      auth.client.from("audit_logs").select("meta").eq("entity_type", "match").eq("entity_id", matchId)
+        .eq("action", "fixture_reminder_recipient_sent").filter("meta->>phase", "eq", "sunday_last_chance")
+        .filter("meta->>final_deadline", "eq", finalDeadline.toISOString()),
+    ]);
+    if (results.error || requests.error || prior.error) return NextResponse.json({ error: "Could not verify this fixture still needs a reminder." }, { status: 503 });
+    if (new Set(entries.map((entry) => entry.player_id)).size !== 2 || results.data?.length || requests.data?.length) {
+      return NextResponse.json({ error: "This fixture no longer needs a last-chance reminder." }, { status: 409 });
+    }
+    for (const record of prior.data ?? []) if (record.meta?.player_id) alreadySent.add(record.meta.player_id);
+    if (participantIds.every((id) => alreadySent.has(id))) return NextResponse.json({ error: "Both players have already been sent this last-chance reminder." }, { status: 409 });
+  }
   const sent: string[] = [];
   const missing: string[] = [];
   const failed: string[] = [];
 
   for (const playerId of participantIds) {
+    if (alreadySent.has(playerId)) continue;
     const playerName = names.get(playerId) || "Player";
     const opponentId = playerId === match.player1_id ? match.player2_id : match.player1_id;
     const opponentName = names.get(opponentId) || "your opponent";
@@ -140,26 +161,28 @@ export async function POST(request: NextRequest) {
     const linkedUser = linkedUserByPlayer.get(playerId);
     const saved = savedByEntry.get(entry?.id ?? "");
     const email = saved?.email?.trim() || signup?.email?.trim() || linkedUser?.email?.trim() || null;
-    const token = entry?.fixture_access_token || signup?.fixture_access_token || null;
-    const fixtureUrl = token ? `${siteUrl}/entrant/${token}` : `${siteUrl}/my-fixtures`;
+    const fixtureUrl = fixtureEmailUrl(matchId, Boolean(linkedUser), entry?.fixture_access_token);
     if (!email) {
       missing.push(playerName);
       continue;
     }
-    const subject = `${overdue ? "Action needed: overdue fixture" : "Fixture reminder"}: ${playerName} vs ${opponentName}`;
-    const text = `Hi ${playerName.split(/\s+/)[0]},\n\nThis is a reminder about your ${competitionName} fixture against ${opponentName}.\n\n${statusText}\n\n${actionText}\n\nView your fixture: ${fixtureUrl}\n\nRack & Frame Club`;
+    const subject = `${lastChance ? "Masters fixture due today" : overdue ? "Action needed: overdue fixture" : "Fixture reminder"}: ${playerName} vs ${opponentName}`;
+    const timing = lastChance ? `Today is your last day to play this fixture. The playing window closes ${formatDeadline(finalDeadline)} (UK time).` : statusText;
+    const instruction = lastChance ? "Please play today and submit the result. If you can’t play, request a reschedule in the Club app today if a permitted date is available, or contact the organiser about an exception. A request is not an approved reschedule. Without a result or valid reschedule, the fixture can be voided with no points to either player." : actionText;
+    const text = `Hi ${playerName.split(/\s+/)[0]},\n\nThis is a reminder about your ${competitionName} fixture against ${opponentName}.\n\n${timing}\n\n${instruction}\n\nView your fixture: ${fixtureUrl}\n\nIf the button does not open, copy this address into your browser: ${myFixturesUrl}\n\nRack & Frame Club`;
     const html = brandedEmail({
-      eyebrow: "Outstanding fixture reminder",
+      eyebrow: lastChance ? "Masters fixture due today" : "Outstanding fixture reminder",
       title: `${playerName} vs ${opponentName}`,
       intro: `Hi ${playerName.split(/\s+/)[0]}, this is a reminder about your ${competitionName} fixture.`,
-      bodyHtml: `<p style="margin:0 0 14px"><strong>${escapeEmailHtml(statusText)}</strong></p><p style="margin:0">${escapeEmailHtml(actionText)}</p>`,
+      bodyHtml: `<p style="margin:0 0 14px"><strong>${escapeEmailHtml(timing)}</strong></p><p style="margin:0">${escapeEmailHtml(instruction)}</p><p style="margin:18px 0 0;font-size:13px">If the button does not open, copy this address into your browser and sign in if prompted:<br><a href="${myFixturesUrl}">${myFixturesUrl}</a></p>`,
       primaryButton: { label: "View fixture", url: fixtureUrl },
       footerNote: "This is an automated fixture reminder from Rack & Frame Club. Replies are not monitored.",
     });
     try {
-      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null });
+      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null,
+        idempotencyKey: lastChance ? `fixture-last-chance/${matchId}/${playerId}/${finalDeadline.toISOString()}` : undefined });
       sent.push(playerName);
-      await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "fixture_reminder_sent", entity_type: "match", entity_id: matchId, summary: `Fixture reminder sent to ${email}.`, meta: { recipient: email, subject, provider: emailResult.provider, sender: process.env.EMAIL_FROM_ADDRESS ?? null, message_id: emailResult.messageId, competition: competitionName, player: playerName } });
+      await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: lastChance ? "fixture_reminder_recipient_sent" : "fixture_reminder_sent", entity_type: "match", entity_id: matchId, summary: `Fixture reminder sent to ${email}.`, meta: { recipient: email, subject, provider: emailResult.provider, sender: process.env.EMAIL_FROM_ADDRESS ?? null, message_id: emailResult.messageId, competition: competitionName, player: playerName, player_id: playerId, phase: lastChance ? "sunday_last_chance" : null, final_deadline: finalDeadline.toISOString() } });
     } catch (error) {
       failed.push(playerName);
       await auth.client.from("audit_logs").insert({ actor_user_id: auth.user.id, actor_email: auth.user.email ?? null, actor_role: auth.role, action: "fixture_reminder_failed", entity_type: "match", entity_id: matchId, summary: `Fixture reminder to ${email} failed.`, meta: { recipient: email, subject, provider: "Resend", sender: process.env.EMAIL_FROM_ADDRESS ?? null, competition: competitionName, player: playerName, error: error instanceof Error ? error.message : "Email failed." } });
@@ -167,7 +190,7 @@ export async function POST(request: NextRequest) {
   }
 
   const linkedUserIds = (linkedUsersResult.data ?? []).map((user) => user.id);
-  if (linkedUserIds.length) {
+  if (!lastChance && linkedUserIds.length) {
     await sendPushToUserIds(auth.client, linkedUserIds, {
       title: "Outstanding fixture reminder",
       body: `${names.get(match.player1_id)} vs ${names.get(match.player2_id)} · ${competitionName}`,
