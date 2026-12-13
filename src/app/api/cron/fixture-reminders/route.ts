@@ -11,6 +11,9 @@ import { isLegionMastersLeague } from "@/lib/legion-masters";
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const cronSecret = process.env.CRON_SECRET;
+// This project-wide Vercel credential is provisioned for the Sunday job only.
+const legacyRemindersSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
+const sundayReminderStartsAt = new Date("2026-12-20T00:00:00Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type ReminderPhase = "overdue" | "final" | "sunday_last_chance";
@@ -46,7 +49,6 @@ function choosePhase(now: Date, match: MatchRow, competitionName: string, effect
   const originalDeadline = getLeagueFixtureDeadline(match.scheduled_for, competitionName);
   const finalDeadline = effectiveFinalDeadline ?? getLeagueFixtureEffectiveFinalDeadline(match.scheduled_for, competitionName);
   if (!originalDeadline || !finalDeadline || now >= finalDeadline) return null;
-  if (isLegionMastersLeague(competitionName) && isSundayLastChance(now, finalDeadline)) return "sunday_last_chance";
   if (now >= new Date(finalDeadline.getTime() - 7 * DAY_MS)) return "final";
   if (now > originalDeadline) return "overdue";
   return null;
@@ -181,10 +183,16 @@ async function sendFixtureReminder(
 }
 
 export async function GET(request: NextRequest) {
+  const sundayOnly = request.nextUrl.searchParams.get("mode") === "sunday";
+  const expectedSecret = sundayOnly ? cronSecret : legacyRemindersSecret;
+  if (!expectedSecret || request.headers.get("authorization") !== `Bearer ${expectedSecret}`) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
   if (!supabaseUrl || !serviceRoleKey || !hasMailerConfig()) return NextResponse.json({ error: "Server email is not configured." }, { status: 500 });
-  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  const authorized = cronSecret ? token === cronSecret : Boolean(request.headers.get("x-vercel-cron"));
-  if (!authorized) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  const now = new Date();
+  if (sundayOnly && now < sundayReminderStartsAt) {
+    return NextResponse.json({ ok: true, sent: 0, reason: "The automatic Sunday send starts on 20 December 2026." });
+  }
   const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const competitionsResult = await client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
   if (competitionsResult.error) return NextResponse.json({ error: competitionsResult.error.message }, { status: 400 });
@@ -221,7 +229,6 @@ export async function GET(request: NextRequest) {
   const processed: Array<{ matchId: string; phase: ReminderPhase }> = [];
   let sent = 0;
   let failed = 0;
-  const now = new Date();
 
   for (const match of matches) {
     if (protectedMatches.has(match.id)) continue;
@@ -230,7 +237,9 @@ export async function GET(request: NextRequest) {
     const deadlineMatch = { ...match, scheduled_for: deadlineAnchorByMatch.get(match.id) ?? match.scheduled_for };
     const exceptionUntil = deadlineExceptionByMatch.get(match.id) ?? null;
     const finalDeadline = getLeagueFixtureEffectiveFinalDeadline(deadlineMatch.scheduled_for, competitionName, exceptionUntil);
-    const phase = choosePhase(now, { ...deadlineMatch, scheduled_for: deadlineMatch.scheduled_for }, competitionName, finalDeadline);
+    const phase = sundayOnly
+      ? isLegionMastersLeague(competitionName) && finalDeadline && isSundayLastChance(now, finalDeadline) ? "sunday_last_chance" : null
+      : choosePhase(now, deadlineMatch, competitionName, finalDeadline);
     if (!phase) continue;
     const reminderKey = phaseKey(match.id, phase, finalDeadline?.toISOString());
     const alreadySentPlayerIds = sentRecipientsByMatchPhase.get(reminderKey) ?? new Set<string>();

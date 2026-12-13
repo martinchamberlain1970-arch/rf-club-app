@@ -5,8 +5,8 @@
       "schedule": "40 22 * * *"
     },
     {
-      "path": "/api/cron/fixture-reminders",
-      "schedule": "15 8 * * *"
+      "path": "/api/cron/fixture-reminders?mode=sunday",
+      "schedule": "15 8 * * 0"
     },
     {
       "path": "/api/cron/fixture-digests",

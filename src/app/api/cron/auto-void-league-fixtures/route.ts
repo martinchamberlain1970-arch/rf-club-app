@@ -5,7 +5,7 @@ import { voidDeadlineFixture } from "@/lib/fixture-deadline-award";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const cronSecret = process.env.CRON_SECRET;
+const cronSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 
 type MatchRow = { id: string; competition_id: string; scheduled_for: string | null; status: "pending" | "in_progress"; player1_id: string | null; player2_id: string | null; best_of: number; owner_user_id: string | null };
 

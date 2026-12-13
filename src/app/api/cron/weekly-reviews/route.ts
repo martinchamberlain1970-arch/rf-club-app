@@ -4,7 +4,7 @@ import { buildWeeklyReview } from "@/lib/weekly-review";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const cronSecret = process.env.CRON_SECRET;
+const cronSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 
 export async function GET(request: NextRequest) {
   if (!supabaseUrl || !serviceRoleKey) return NextResponse.json({ error: "Server is not configured." }, { status: 500 });

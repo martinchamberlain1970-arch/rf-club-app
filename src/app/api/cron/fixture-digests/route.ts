@@ -8,7 +8,7 @@ import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const cronSecret = process.env.CRON_SECRET;
+const cronSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 const catchUpDate = "2026-12-13";
 const catchUpMessage = "Please bring your Masters Pool and Snooker fixtures up to date by Sunday 13 December. If you’ve played, enter the result. If you haven’t, agree a time or request a permitted reschedule in the app. If you’ve already submitted a result or request, there’s no need to submit again. Sunday is a catch-up target, not an extension or a replacement for the final deadlines shown below.";
 export const maxDuration = 60;

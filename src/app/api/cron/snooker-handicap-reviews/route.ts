@@ -10,14 +10,14 @@ import { sendSnookerHandicapReviewEmails } from "@/lib/snooker-handicap-review-e
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const cronSecret = process.env.CRON_SECRET;
+const cronSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 const REVIEW_INTERVAL_DAYS = 28;
 
 export async function GET(request: NextRequest) {
   if (!supabaseUrl || !serviceRoleKey) return NextResponse.json({ error: "Server is not configured." }, { status: 500 });
   const authHeader = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   const isVercelCron = request.headers.get("user-agent") === "vercel-cron/1.0";
-  // Scheduled invocations include CRON_SECRET. Vercel's dashboard "Run"
+  // This job can use its separately configured credential. Vercel's dashboard "Run"
   // action identifies itself through the Vercel cron user-agent, so accept
   // either form. The due-date guard below keeps these runs idempotent.
   const authorized = (cronSecret && authHeader === cronSecret) || isVercelCron;
