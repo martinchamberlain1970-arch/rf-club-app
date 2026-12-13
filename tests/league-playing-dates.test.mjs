@@ -14,7 +14,7 @@ function load(path, imports = {}) {
   return exports;
 }
 
-const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap } = load("../src/lib/league-deadline.ts", {
+const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureDeadlineOnDate } = load("../src/lib/league-deadline.ts", {
   "@/lib/legion-masters": load("../src/lib/legion-masters.ts"),
 });
 const pool = "Greenhithe Legion Masters Pool 2026";
@@ -35,6 +35,16 @@ test("four playing weeks are tied to the first approved move's original week", (
 test("an approved exception changes the final deadline, not the four standard weeks", () => {
   const dates = getLeagueFixturePlayingDates("2026-12-21", pool, "2027-01-17");
   assert.equal(dates.weeks[3].to, "2027-01-10");
-  assert.equal(dates.closesAt, "2027-01-17T22:30:00.000Z");
+  assert.equal(dates.closesAt, "2027-01-17T18:00:00.000Z");
   assert.equal(getLeagueFixturePlayingDates(null, pool, "2027-01-17"), null);
+});
+
+test("6pm applies to Masters Sundays from 20 December, not to already announced deadlines or unrelated leagues", () => {
+  const snooker = "Greenhithe Legion Masters Snooker 2026";
+  assert.equal(getLeagueFixtureDeadline("2026-12-07", snooker).toISOString(), "2026-12-13T22:30:00.000Z");
+  assert.equal(getLeagueFixtureDeadline("2026-12-14", pool).toISOString(), "2026-12-20T18:00:00.000Z");
+  assert.equal(getLeagueFixtureFinalDeadline("2026-11-30", snooker).toISOString(), "2026-12-20T18:00:00.000Z");
+  assert.equal(getLeagueFixtureDeadlineOnDate("2026-12-21", pool).toISOString(), "2026-12-21T22:30:00.000Z");
+  assert.equal(getLeagueFixtureDeadline("2026-12-14", "Other club league").toISOString(), "2026-12-20T21:00:00.000Z");
+  assert.equal(getLeagueFixtureFinalDeadline("2027-03-08", pool).toISOString(), "2027-03-28T17:00:00.000Z");
 });

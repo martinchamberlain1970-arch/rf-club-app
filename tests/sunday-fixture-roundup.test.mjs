@@ -9,8 +9,8 @@ const { outputText } = ts.transpileModule(load("../src/lib/sunday-fixture-roundu
 });
 const { sundayFixtureStatus: classify, sundayRescheduleInstructions } = await import(`data:text/javascript,${encodeURIComponent(outputText)}`);
 const today = "2026-12-20";
-const todayDeadline = new Date(`${today}T22:30:00Z`);
-const nextDeadline = new Date("2026-12-27T22:30:00Z");
+const todayDeadline = new Date(`${today}T18:00:00Z`);
+const nextDeadline = new Date("2026-12-27T18:00:00Z");
 const base = {
   today, now: new Date(`${today}T08:15:00Z`), opensOn: "2026-12-07",
   normalDeadline: nextDeadline, finalDeadline: nextDeadline, finalDate: "2026-12-27",
@@ -42,15 +42,15 @@ test("pending scores and reschedules remain in review even after the deadline", 
 test("an early week expiring on send day has its own label and actual London cut-off", () => {
   const options = [
     { week: "2026-12-14", closesAt: todayDeadline, earlier: true },
-    { week: "2026-12-28", closesAt: new Date("2027-01-03T22:30:00Z"), earlier: false },
+    { week: "2026-12-28", closesAt: new Date("2027-01-03T18:00:00Z"), earlier: false },
   ];
   const text = sundayRescheduleInstructions(options, base.now);
-  assert.match(text, /Play early today only — cut-off 10:30pm UK time \(week beginning Mon,? 14 Dec\)/);
+  assert.match(text, /Play early today only — cut-off 6:00pm UK time \(week beginning Mon,? 14 Dec\)/);
   assert.match(text, /remaining weeks for an exceptional reason: Mon,? 28 Dec\./);
   assert.doesNotMatch(sundayRescheduleInstructions(options, todayDeadline), /today only|14 Dec/);
   assert.match(sundayRescheduleInstructions([
-    { week: "2027-06-07", closesAt: new Date("2027-06-13T21:30:00Z"), earlier: true },
-  ], new Date("2027-06-13T08:15:00Z")), /cut-off 10:30pm UK time/);
+    { week: "2027-06-07", closesAt: new Date("2027-06-13T17:00:00Z"), earlier: true },
+  ], new Date("2027-06-13T08:15:00Z")), /cut-off 6:00pm UK time/);
 });
 
 test("the roundup and individual reminders share a Sunday-morning start but run separately", () => {

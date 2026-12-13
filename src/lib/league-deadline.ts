@@ -2,6 +2,7 @@ import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 const LONDON_TIME_ZONE = "Europe/London";
 const TRANSITION_GRACE_WEEK_END = "2026-11-22";
+const MASTERS_SUNDAY_EARLY_CLOSE_FROM = "2026-12-20";
 
 type ApprovedRescheduleAnchor = {
   match_id: string;
@@ -52,31 +53,36 @@ function londonOffsetMs(at: Date) {
   return Date.UTC(value("year"), value("month") - 1, value("day"), value("hour"), value("minute"), value("second")) - at.getTime();
 }
 
-export function getLeagueFixtureDeadlineTime(competitionName: string | null | undefined) {
-  return isLegionMastersLeague(competitionName) ? "22:30" : "21:00";
+export function getLeagueFixtureDeadlineTime(competitionName: string | null | undefined, dateValue?: string) {
+  if (!isLegionMastersLeague(competitionName)) return "21:00";
+  if (!dateValue) return "18:00"; // The published Sunday rule for upcoming fixture weeks.
+  const date = dateValue.slice(0, 10);
+  return date >= MASTERS_SUNDAY_EARLY_CLOSE_FROM && new Date(`${date}T12:00:00Z`).getUTCDay() === 0 ? "18:00" : "22:30";
 }
 
-export function getLeagueFixtureDeadline(scheduledFor: string | null | undefined, competitionName?: string | null) {
+function dateDaysAfter(scheduledFor: string | null | undefined, days: number) {
   if (!scheduledFor) return null;
   const [year, month, day] = scheduledFor.slice(0, 10).split("-").map(Number);
   if (!year || !month || !day) return null;
-  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName).split(":").map(Number);
-  const wallClockGuess = new Date(Date.UTC(year, month - 1, day + 6, hour, minute, 0));
-  return new Date(wallClockGuess.getTime() - londonOffsetMs(wallClockGuess));
+  return new Date(Date.UTC(year, month - 1, day + days, 12)).toISOString().slice(0, 10);
+}
+
+export function getLeagueFixtureDeadline(scheduledFor: string | null | undefined, competitionName?: string | null) {
+  return getLeagueFixtureDeadlineOnDate(dateDaysAfter(scheduledFor, 6), competitionName);
 }
 
 export function getLeagueFixtureDeadlineOnDate(dateValue: string | null | undefined, competitionName?: string | null) {
   if (!dateValue) return null;
   const [year, month, day] = dateValue.slice(0, 10).split("-").map(Number);
   if (!year || !month || !day) return null;
-  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName).split(":").map(Number);
+  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName, dateValue).split(":").map(Number);
   const wallClockGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
   return new Date(wallClockGuess.getTime() - londonOffsetMs(wallClockGuess));
 }
 
 function getTransitionGraceDeadline(competitionName?: string | null) {
   const [year, month, day] = TRANSITION_GRACE_WEEK_END.split("-").map(Number);
-  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName).split(":").map(Number);
+  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName, TRANSITION_GRACE_WEEK_END).split(":").map(Number);
   const wallClockGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
   return new Date(wallClockGuess.getTime() - londonOffsetMs(wallClockGuess));
 }
@@ -93,7 +99,10 @@ export function hasLeagueFixtureTransitionGrace(scheduledFor: string | null | un
 export function getLeagueFixtureFinalDeadline(scheduledFor: string | null | undefined, competitionName?: string | null) {
   const originalDeadline = getLeagueFixtureDeadline(scheduledFor, competitionName);
   if (!originalDeadline) return null;
-  const standardFinalDeadline = new Date(originalDeadline.getTime() + 14 * 24 * 60 * 60 * 1000);
+  const finalDate = dateDaysAfter(scheduledFor, 20);
+  const standardFinalDeadline = isLegionMastersLeague(competitionName) && finalDate && finalDate >= MASTERS_SUNDAY_EARLY_CLOSE_FROM
+    ? getLeagueFixtureDeadlineOnDate(finalDate, competitionName)!
+    : new Date(originalDeadline.getTime() + 14 * 24 * 60 * 60 * 1000);
 
   // The five fixtures still overdue when the original-date rule was restored
   // receive one final week from 16 November. Normal enforcement resumes on

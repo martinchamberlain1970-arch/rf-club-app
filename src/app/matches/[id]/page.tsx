@@ -2719,7 +2719,7 @@ export default function MatchPage() {
                 </p>
                 {isFixedRackLeague ? (
                   <p className="mt-2 rounded-lg border border-lime-200 bg-lime-50 px-3 py-2 text-sm text-lime-950">
-                    Fixture window: Monday 1:00pm to Sunday {getLeagueFixtureDeadlineTime(competition.name) === "22:30" ? "10:30pm" : "9:00pm"}. A genuine no-show or arrival more than 15 minutes late can be awarded {match.best_of}-0 by the organiser. If neither player made sufficient effort, void the fixture for no points.
+                    Fixture window: Monday 1:00pm to Sunday {getLeagueFixtureDeadline(match.scheduled_for, competition.name)?.toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" }) ?? getLeagueFixtureDeadlineTime(competition.name)}. A genuine no-show or arrival more than 15 minutes late can be awarded {match.best_of}-0 by the organiser. If neither player made sufficient effort, void the fixture for no points.
                   </p>
                 ) : null}
                 {fixtureContacts.length ? (
