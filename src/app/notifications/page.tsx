@@ -7,6 +7,8 @@ import useAdminStatus from "@/components/useAdminStatus";
 import { supabase } from "@/lib/supabase";
 import ScreenHeader from "@/components/ScreenHeader";
 import MessageModal from "@/components/MessageModal";
+import { getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
+import { addDismissedNotifications, notificationsInTab, notificationTabs, type NotificationTab } from "@/lib/notification-tabs";
 
 type NotificationItem = {
   key: string;
@@ -134,6 +136,7 @@ async function loadPlayerNameMap(playerIds: string[]) {
 
 export default function NotificationsPage() {
   const admin = useAdminStatus();
+  const [notificationTab, setNotificationTab] = useState<NotificationTab>("all");
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
@@ -326,7 +329,9 @@ export default function NotificationsPage() {
             phase: "final_warning" | "deadline_passed";
             createdAt: string;
           }) => {
-            const deadline = new Date(fixture.finalDeadline).toLocaleString("en-GB", {
+            const finalDeadline = new Date(fixture.finalDeadline);
+            const playCutoff = getLeagueFixturePlayingCutoff(finalDeadline, fixture.competitionName);
+            const deadline = finalDeadline.toLocaleString("en-GB", {
               timeZone: "Europe/London",
               weekday: "long",
               day: "numeric",
@@ -334,10 +339,13 @@ export default function NotificationsPage() {
               hour: "2-digit",
               minute: "2-digit",
             });
+            const playText = playCutoff < finalDeadline
+              ? `Finish playing by ${playCutoff.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. `
+              : "";
             out.push({
               key: `fixture-deadline:${fixture.id}:${fixture.phase}`,
               title: fixture.phase === "final_warning" ? "Final fixture warning" : "Fixture deadline passed",
-              detail: `${fixture.competitionName} vs ${fixture.opponentName} · ${fixture.phase === "final_warning" ? `play or record an approved reschedule by ${deadline}` : `the deadline was ${deadline}; this fixture is ready to be voided with no points`}`,
+              detail: `${fixture.competitionName} vs ${fixture.opponentName} · ${fixture.phase === "final_warning" ? `${playText}Submit a result or permitted reschedule request by ${deadline} UK time.` : `The submission deadline was ${deadline} UK time. This fixture can be voided with no points.`}`,
               created_at: fixture.createdAt,
               href: `/matches/${fixture.id}`,
               status: "pending",
@@ -416,12 +424,10 @@ export default function NotificationsPage() {
       if (!rescheduleResult.error) {
         (rescheduleResult.data ?? []).forEach((item) => {
           const row = item as RescheduleNotificationRow;
-          const dayDifference = Math.round((new Date(`${row.requested_scheduled_for}T12:00:00`).getTime() - new Date(`${row.original_scheduled_for}T12:00:00`).getTime()) / 86_400_000);
-          const timing = dayDifference === -7 ? "one week early" : dayDifference === 14 ? "two weeks later" : "one week later";
           out.push({
             key: `reschedule:${row.id}:${row.status}`,
             title: admin.isSuper ? "Fixture week request" : `Fixture week request ${row.status}`,
-            detail: `Requested ${timing}: ${row.original_scheduled_for} → ${row.requested_scheduled_for}`,
+            detail: `Requested week: ${row.requested_scheduled_for} · Original fixture week: ${row.original_scheduled_for}`,
             created_at: row.created_at,
             href: admin.isSuper ? "/reschedules" : `/matches/${row.match_id}`,
             status: row.status,
@@ -680,6 +686,7 @@ export default function NotificationsPage() {
   }, [admin.loading, admin.isAdmin, admin.isSuper, admin.userId]);
 
   const visible = useMemo(() => items.filter((n) => !dismissed.has(n.key)), [items, dismissed]);
+  const visibleInTab = notificationsInTab(visible, notificationTab);
   const roleSummary = getRoleSummary(admin.isSuper, admin.isAdmin);
   const totalItems = items.length;
   const visibleCount = visible.length;
@@ -737,24 +744,32 @@ export default function NotificationsPage() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-medium text-slate-900">Latest updates</p>
-                <p className="text-sm text-slate-600">Items stay here until you remove them.</p>
+                <p className="text-sm text-slate-600">Pick a category to focus on those updates. Items stay here until you remove them.</p>
               </div>
               <button
                 type="button"
-                onClick={() => saveDismissed(new Set(items.map((n) => n.key)))}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-1 text-sm text-slate-700 transition hover:border-slate-400 hover:text-slate-900"
+                disabled={visibleInTab.length === 0}
+                onClick={() => saveDismissed(addDismissedNotifications(dismissed, visibleInTab))}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-1 text-sm text-slate-700 transition hover:border-slate-400 hover:text-slate-900 disabled:opacity-50"
               >
-                Clear all
+                {notificationTab === "all" ? "Clear all" : "Clear this tab"}
               </button>
+            </div>
+            <div role="group" aria-label="Notification categories" className="mb-4 flex flex-wrap gap-2">
+              {notificationTabs.map(({ id, label }) => (
+                <button key={id} type="button" aria-pressed={notificationTab === id} onClick={() => setNotificationTab(id)} className={`rounded-xl border px-3 py-2 text-sm font-semibold ${notificationTab === id ? "border-teal-800 bg-teal-800 text-white" : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
+                  {label} <span className="tabular-nums">({notificationsInTab(visible, id).length})</span>
+                </button>
+              ))}
             </div>
             <MessageModal message={message} onClose={() => setMessage(null)} />
             <div className="space-y-3">
-              {visible.length === 0 ? (
+              {visibleInTab.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-sm text-slate-600">
-                  No updates right now.
+                  {notificationTab === "all" ? "No updates right now." : "No updates in this category."}
                 </div>
               ) : null}
-              {visible.map((n) => (
+              {visibleInTab.map((n) => (
                 <div key={n.key} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 shadow-sm">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <Link href={n.href} className="min-w-[220px] flex-1 space-y-2">
