@@ -12,6 +12,7 @@ import { resultSubmittedRescheduleNote } from "@/lib/reschedule-result-guard";
 import { supabase } from "@/lib/supabase";
 import { isSundayLastChance } from "@/lib/fixture-last-chance";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
+import { outstandingFixtureWeekBounds, outstandingFixtureWeekBucket } from "@/lib/outstanding-fixture-weeks";
 
 type CompetitionRow = {
   id: string;
@@ -50,6 +51,7 @@ type RescheduleRow = {
 
 type FixtureContact = { playerId: string; name: string; email: string | null; phone: string | null };
 type DeadlineExceptionRow = { match_id: string; extended_until: string; reason: string; is_active: boolean };
+type FixtureFilter = "all" | "previous" | "current" | "next" | "decision_due" | "overdue_unarranged" | "awaiting_reschedule" | "rescheduled" | "rescheduled_overdue";
 
 type OutstandingFixture = {
   match: MatchRow;
@@ -64,6 +66,9 @@ type OutstandingFixture = {
   decisionDue: boolean;
   graceApplied: boolean;
   deadlineException: DeadlineExceptionRow | null;
+  playingWeek: string;
+  weekBucket: ReturnType<typeof outstandingFixtureWeekBucket>;
+  needsFollowUp: boolean;
 };
 
 function displayDate(value: string | null) {
@@ -113,7 +118,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
   const [submittedMatchIds, setSubmittedMatchIds] = useState<Set<string>>(new Set());
   const [deadlineExceptions, setDeadlineExceptions] = useState<DeadlineExceptionRow[]>([]);
   const [competitionFilter, setCompetitionFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | "decision_due" | "overdue_unarranged" | "awaiting_reschedule" | "rescheduled" | "rescheduled_overdue">(initialStatus);
+  const [statusFilter, setStatusFilter] = useState<FixtureFilter>(initialStatus);
   const [contactsByMatch, setContactsByMatch] = useState<Record<string, FixtureContact[]>>({});
   const [contactLoadingId, setContactLoadingId] = useState<string | null>(null);
   const [reminderBusyId, setReminderBusyId] = useState<string | null>(null);
@@ -219,11 +224,20 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
     () => buildLeagueFixtureAnchorMap(reschedules.filter((request) => request.status === "approved")),
     [reschedules]
   );
+  const approvedPlayingWeekByMatch = useMemo(() => {
+    const weeks = new Map<string, string>();
+    for (const request of reschedules) {
+      if (request.status === "approved") weeks.set(request.match_id, request.requested_scheduled_for);
+    }
+    return weeks;
+  }, [reschedules]);
   const deadlineExceptionByMatch = useMemo(() => buildLeagueFixtureDeadlineExceptionMap(deadlineExceptions), [deadlineExceptions]);
   const deadlineExceptionRowByMatch = useMemo(() => new Map(deadlineExceptions.map((row) => [row.match_id, row])), [deadlineExceptions]);
 
-  const outstanding = useMemo(() => {
+  const { current: currentWeek, next: nextWeek, afterNext } = outstandingFixtureWeekBounds(new Date());
+  const fixtures = useMemo(() => {
     const now = new Date();
+    const bounds = { current: currentWeek, next: nextWeek, afterNext };
     return matches.flatMap((match): OutstandingFixture[] => {
       const competition = competitionById.get(match.competition_id);
       if (!competition || competition.is_archived || submittedMatchIds.has(match.id)) return [];
@@ -237,7 +251,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
       const playCutoff = getLeagueFixturePlayingCutoff(deadline, competition.name);
       const reschedule = latestRescheduleByMatch.get(match.id) ?? null;
       const overdue = deadline.getTime() < now.getTime();
-      if (originalDeadline.getTime() >= now.getTime() && !reschedule) return [];
+      const approvedPlayingWeek = approvedPlayingWeekByMatch.get(match.id);
       return [{
         match,
         competition,
@@ -250,25 +264,35 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
         decisionDue: awardAt.getTime() < now.getTime() && reschedule?.status !== "pending",
         graceApplied: hasLeagueFixtureTransitionGrace(deadlineScheduledFor, competition.name),
         deadlineException: deadlineExceptionRowByMatch.get(match.id) ?? null,
+        playingWeek: approvedPlayingWeek || deadlineScheduledFor,
+        weekBucket: outstandingFixtureWeekBucket(deadlineScheduledFor, approvedPlayingWeek, bounds),
+        needsFollowUp: originalDeadline < now || Boolean(reschedule),
       }];
     }).sort((a, b) => a.deadline.getTime() - b.deadline.getTime() || a.competition.name.localeCompare(b.competition.name));
-  }, [competitionById, deadlineAnchorByMatch, deadlineExceptionByMatch, deadlineExceptionRowByMatch, latestRescheduleByMatch, matches, playerNameById, submittedMatchIds]);
+  }, [afterNext, approvedPlayingWeekByMatch, competitionById, currentWeek, deadlineAnchorByMatch, deadlineExceptionByMatch, deadlineExceptionRowByMatch, latestRescheduleByMatch, matches, nextWeek, playerNameById, submittedMatchIds]);
 
-  const visibleFixtures = outstanding.filter((fixture) => {
-    if (competitionFilter !== "all" && fixture.competition.id !== competitionFilter) return false;
+  const outstanding = fixtures.filter((fixture) => fixture.needsFollowUp);
+  const competitionFixtures = fixtures.filter((fixture) => competitionFilter === "all" || fixture.competition.id === competitionFilter);
+  const visibleFixtures = competitionFixtures.filter((fixture) => {
+    if (statusFilter === "previous" || statusFilter === "current" || statusFilter === "next") return fixture.weekBucket === statusFilter;
+    if (statusFilter === "all") return fixture.weekBucket === "previous" || fixture.weekBucket === "current";
     if (statusFilter === "decision_due" && !fixture.decisionDue) return false;
-    if (statusFilter === "overdue_unarranged" && (!fixture.overdue || fixture.reschedule?.status === "approved")) return false;
+    if (statusFilter === "overdue_unarranged" && (!fixture.overdue || fixture.reschedule)) return false;
     if (statusFilter === "awaiting_reschedule" && fixture.reschedule?.status !== "pending") return false;
     if (statusFilter === "rescheduled" && fixture.reschedule?.status !== "approved") return false;
     if (statusFilter === "rescheduled_overdue" && (!fixture.overdue || fixture.reschedule?.status !== "approved")) return false;
     return true;
   });
-  const listedCompetitions = [...new Map(outstanding.map((fixture) => [fixture.competition.id, fixture.competition])).values()]
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const overdueUnarrangedCount = outstanding.filter((fixture) => fixture.overdue && fixture.reschedule?.status !== "approved").length;
-  const decisionDueCount = outstanding.filter((fixture) => fixture.decisionDue).length;
-  const awaitingRescheduleCount = outstanding.filter((fixture) => fixture.reschedule?.status === "pending").length;
-  const rescheduledCount = outstanding.filter((fixture) => fixture.reschedule?.status === "approved").length;
+  const listedCompetitions = [...competitions].sort((a, b) => a.name.localeCompare(b.name));
+  const overdueUnarrangedCount = competitionFixtures.filter((fixture) => fixture.overdue && !fixture.reschedule).length;
+  const decisionDueCount = competitionFixtures.filter((fixture) => fixture.decisionDue).length;
+  const awaitingRescheduleCount = competitionFixtures.filter((fixture) => fixture.reschedule?.status === "pending").length;
+  const rescheduledCount = competitionFixtures.filter((fixture) => fixture.reschedule?.status === "approved").length;
+  const weekTiles = [
+    { key: "previous", title: "Previous weeks", detail: "Still to play from earlier weeks" },
+    { key: "current", title: "This week", detail: `Week beginning ${displayDate(currentWeek)}` },
+    { key: "next", title: "Next week", detail: `Week beginning ${displayDate(nextWeek)}` },
+  ] as const;
   const appOrigin = typeof window === "undefined" ? "https://rf-club-app.vercel.app" : window.location.origin;
 
   const shareOutstandingFixtures = (sport: "pool" | "snooker") => {
@@ -480,7 +504,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
           {exceptionFixture ? <section className="rounded-2xl border-2 border-indigo-300 bg-indigo-50 p-5 shadow-sm">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-700">Exceptional playing deadline</p>
             <h2 className="mt-1 text-xl font-black text-slate-950">{exceptionFixture.playerOne} vs {exceptionFixture.playerTwo}</h2>
-            <p className="mt-1 text-sm text-slate-700">Use this only where illness, access, travel or another exceptional circumstance means the normal window is unsuitable. Automatic voiding will pause until the revised deadline.</p>
+            <p className="mt-1 text-sm text-slate-700">Use this only where illness, access, travel or another exceptional circumstance means the normal window is unsuitable. The fixture won’t be ready for a void decision until the revised deadline passes.</p>
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               <label className="text-sm font-bold text-slate-800">New final playing date<input type="date" value={exceptionUntil} onChange={(event) => setExceptionUntil(event.target.value)} className="mt-1 block w-full rounded-xl border border-indigo-300 bg-white px-3 py-2" /></label>
               <label className="text-sm font-bold text-slate-800">Reason<input value={exceptionReason} maxLength={300} onChange={(event) => setExceptionReason(event.target.value)} placeholder="For example: player temporarily unable to attend the club." className="mt-1 block w-full rounded-xl border border-indigo-300 bg-white px-3 py-2" /></label>
@@ -504,13 +528,30 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                   </> : null}
                 </div>
               </section> : null}
-              <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Still to play</p><p className="mt-1 text-3xl font-black text-slate-950">{outstanding.length}</p></div>
-                <button type="button" onClick={() => setStatusFilter("decision_due")} className="rounded-2xl border border-red-300 bg-red-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-red-700">Ready to review for void</p><p className="mt-1 text-3xl font-black text-red-950">{decisionDueCount}</p><p className="mt-1 text-xs font-semibold text-red-800">Final deadline passed · no pending request</p></button>
-                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-rose-700">Overdue · no move agreed</p><p className="mt-1 text-3xl font-black text-rose-950">{overdueUnarrangedCount}</p></div>
-                <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-violet-700">Move awaiting approval</p><p className="mt-1 text-3xl font-black text-violet-950">{awaitingRescheduleCount}</p></div>
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Rescheduled</p><p className="mt-1 text-3xl font-black text-amber-950">{rescheduledCount}</p></div>
-              </section>
+              {!loading && !error ? <>
+                <section className="space-y-2" aria-labelledby="fixture-weeks-heading">
+                  <h2 id="fixture-weeks-heading" className="font-bold text-slate-950">Still to play, by week</h2>
+                  <p className="text-sm text-slate-600">Approved moves count in the new playing week. A pending request doesn’t move a fixture.</p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {weekTiles.map((tile) => (
+                      <button key={tile.key} type="button" aria-pressed={statusFilter === tile.key} onClick={() => setStatusFilter(tile.key)} className={`rounded-2xl border p-4 text-left shadow-sm transition hover:border-teal-500 ${statusFilter === tile.key ? "border-teal-600 bg-teal-50 ring-1 ring-teal-600" : "border-slate-200 bg-white"}`}>
+                        <span className="block text-sm font-bold text-slate-900">{tile.title}</span>
+                        <span className="mt-1 block text-3xl font-black text-slate-950">{competitionFixtures.filter((fixture) => fixture.weekBucket === tile.key).length}</span>
+                        <span className="mt-1 block text-xs text-slate-600">{tile.detail}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+                <section className="space-y-2" aria-labelledby="fixture-workflow-heading">
+                  <h2 id="fixture-workflow-heading" className="font-bold text-slate-950">Status and decisions</h2>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <button type="button" aria-pressed={statusFilter === "decision_due"} onClick={() => setStatusFilter("decision_due")} className="rounded-2xl border border-red-300 bg-red-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-red-700">Ready to review for void</p><p className="mt-1 text-3xl font-black text-red-950">{decisionDueCount}</p><p className="mt-1 text-xs font-semibold text-red-800">Final deadline passed · no pending request</p></button>
+                    <button type="button" aria-pressed={statusFilter === "overdue_unarranged"} onClick={() => setStatusFilter("overdue_unarranged")} className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-rose-700">Overdue · no move agreed</p><p className="mt-1 text-3xl font-black text-rose-950">{overdueUnarrangedCount}</p></button>
+                    <button type="button" aria-pressed={statusFilter === "awaiting_reschedule"} onClick={() => setStatusFilter("awaiting_reschedule")} className="rounded-2xl border border-violet-200 bg-violet-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-violet-700">Move awaiting approval</p><p className="mt-1 text-3xl font-black text-violet-950">{awaitingRescheduleCount}</p></button>
+                    <button type="button" aria-pressed={statusFilter === "rescheduled"} onClick={() => setStatusFilter("rescheduled")} className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-left shadow-sm"><p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Rescheduled</p><p className="mt-1 text-3xl font-black text-amber-950">{rescheduledCount}</p></button>
+                  </div>
+                </section>
+              </> : null}
 
               <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-800">Share outstanding fixtures</p>
@@ -531,7 +572,10 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                   </label>
                   <label className="text-sm font-semibold text-slate-700">Show
                     <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900">
-                      <option value="all">All outstanding</option>
+                      <option value="all">Previous weeks and this week</option>
+                      <option value="previous">Previous weeks</option>
+                      <option value="current">This week</option>
+                      <option value="next">Next week</option>
                       <option value="decision_due">Decision due now</option>
                       <option value="overdue_unarranged">Overdue · no reschedule agreed</option>
                       <option value="awaiting_reschedule">Reschedule awaiting approval</option>
@@ -563,7 +607,11 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                             ? "Overdue · no reschedule agreed"
                             : fixture.graceApplied
                               ? "Exceptional grace period · ends 22 November"
-                              : "Within extended playing window";
+                              : fixture.weekBucket === "next"
+                                ? "Scheduled next week"
+                                : fixture.weekBucket === "current"
+                                  ? "Scheduled this week"
+                                  : "Within extended playing window";
                     const contacts = contactsByMatch[fixture.match.id];
                     return (
                     <article key={fixture.match.id} className={`rounded-2xl border bg-white p-4 shadow-sm ${fixture.overdue && !pendingReschedule ? "border-rose-200" : pendingReschedule ? "border-violet-200" : "border-amber-200"}`}>
@@ -575,7 +623,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                           </div>
                           <p className="mt-2 text-xs font-bold uppercase tracking-[0.14em] text-teal-700">{fixture.competition.name}</p>
                           <h2 className="mt-1 text-xl font-black text-slate-950">{fixture.playerOne} vs {fixture.playerTwo}</h2>
-                          <p className="mt-1 text-sm text-slate-600">Week {fixture.match.round_no ?? "—"} · Match {fixture.match.match_no ?? "—"} · Week beginning {displayDate(fixture.match.scheduled_for)}</p>
+                          <p className="mt-1 text-sm text-slate-600">Week {fixture.match.round_no ?? "—"} · Match {fixture.match.match_no ?? "—"} · Playing week beginning {displayDate(fixture.playingWeek)}</p>
                           {fixture.playCutoff < fixture.deadline ? <p className="mt-2 text-sm font-semibold text-slate-700">Finish playing by: {displayDeadline(fixture.playCutoff)}</p> : null}
                           <p className={`mt-1 text-sm font-semibold ${fixture.overdue ? "text-rose-800" : "text-slate-700"}`}>Submit a result or reschedule request by: {displayDeadline(fixture.deadline)}</p>
                           <p className="mt-1 text-sm font-semibold text-slate-700">Eligible for organiser review after {displayDeadline(fixture.awardAt)}. An unresolved fixture can be voided with no points; players can still submit results until you close it.</p>
