@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
+import { sundayFixtureStatus, type SundayFixtureStatus } from "@/lib/sunday-fixture-roundup";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const cronSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 const catchUpDate = "2026-12-13";
 const catchUpMessage = "Please bring your Masters Pool and Snooker fixtures up to date by Sunday 13 December. If you’ve played, enter the result. If you haven’t, agree a time or request a permitted reschedule in the app. If you’ve already submitted a result or request, there’s no need to submit again. Sunday is a catch-up target, not an extension or a replacement for the final deadlines shown below.";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 type DigestMatch = {
   id: string;
@@ -30,6 +31,7 @@ type DigestItem = {
   finalDeadline: Date;
   fixtureUrl: string;
   status: "scheduled" | "outstanding" | "deadline_passed" | "result_review" | "reschedule_review";
+  sunday?: { status: SundayFixtureStatus; detail: string };
 };
 
 function londonDateIso(value = new Date()) {
@@ -56,7 +58,34 @@ function displayDeadline(value: Date) {
   return value.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 }
 
+const sundayGroups = [
+  ["due_today", "Due today — at risk of being voided"],
+  ["expired", "Playing window closed — organiser decision needed"],
+  ["exception", "Outside the usual window — exception already agreed"],
+  ["reschedule", "Still in the playing window — reschedule can be requested"],
+  ["play", "Still to play — no standard reschedule available"],
+  ["review", "Already submitted — awaiting organiser review"],
+] as const;
+
+function sundayDetail(status: SundayFixtureStatus, options: {
+  pendingResult: boolean; pendingReschedule: boolean; approvedReschedule: boolean;
+  exceptionalDeadline: boolean; normalDeadline: Date; rescheduleWeeks: string[];
+}) {
+  const approved = options.approvedReschedule ? " An approved move is already recorded; contact the organiser if it needs changing again." : "";
+  const allowedWeeks = options.rescheduleWeeks.map(displayWeek).join(", ");
+  const normal = options.exceptionalDeadline ? ` The usual deadline was ${displayDeadline(options.normalDeadline)}; the deadline shown above includes an approved exception.` : "";
+  if (status === "review") return (options.pendingResult
+    ? "Your fixture has a result awaiting review. No need to submit it again."
+    : "A reschedule request is awaiting approval. The proposed date is not confirmed; don’t submit another request.") + normal;
+  if (status === "expired") return "The final deadline has passed. This fixture is at risk of being voided with no points to either player unless the organiser records a valid result or agrees an exception. Contact the organiser; a standard reschedule is no longer available." + normal;
+  if (status === "due_today") return "Play and submit the result today. Without a result or an approved exception, the fixture can be voided with no points to either player. No later week remains within the standard window." + normal;
+  if (status === "exception") return "The standard playing window has closed, but the organiser has granted extra time. Play by the updated deadline above; contact the organiser if you still can’t play." + normal;
+  if (status === "reschedule") return `Play and submit the result, or request one of the remaining weeks for an exceptional reason: ${allowedWeeks}. The move is not confirmed until approved.`;
+  return "Arrange to play and submit the result by the deadline above." + (approved || " Contact the organiser if you need an exception.") + normal;
+}
+
 function itemStatus(item: DigestItem) {
+  if (item.sunday) return item.sunday.detail;
   if (item.status === "result_review") return "Result submitted — awaiting review. No need to submit again.";
   if (item.status === "reschedule_review") return "Reschedule requested — awaiting approval. The requested date is not confirmed.";
   if (item.status === "deadline_passed") return "Final deadline passed. The fixture can be voided with no points to either player if it remains unresolved.";
@@ -64,7 +93,7 @@ function itemStatus(item: DigestItem) {
 }
 
 function itemHtml(item: DigestItem) {
-  const overdue = item.status === "deadline_passed";
+  const overdue = item.sunday ? ["due_today", "expired"].includes(item.sunday.status) : item.status === "deadline_passed";
   return `<div style="margin:0 0 12px;padding:14px;border:1px solid ${overdue ? "#fecaca" : "#dbeafe"};border-radius:12px;background:${overdue ? "#fff7f7" : "#f8fbff"}">
     <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${overdue ? "#b91c1c" : "#0369a1"}">${escapeEmailHtml(item.competitionName)}</div>
     <div style="margin-top:5px;font-size:17px;font-weight:700;color:#0f172a">vs ${escapeEmailHtml(item.opponentName)}</div>
@@ -76,12 +105,18 @@ function itemHtml(item: DigestItem) {
 }
 
 export async function GET(request: NextRequest) {
+  const sunday = request.nextUrl.searchParams.get("mode") === "sunday";
+  const expectedSecret = sunday ? process.env.CRON_SECRET : cronSecret;
+  const authenticated = expectedSecret && request.headers.get("authorization") === `Bearer ${expectedSecret}`;
+  if (!authenticated && (sunday || expectedSecret || !request.headers.get("x-vercel-cron"))) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
   if (!supabaseUrl || !serviceRoleKey || !hasMailerConfig()) return NextResponse.json({ error: "Server email is not configured." }, { status: 500 });
-  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  const authorized = cronSecret ? token === cronSecret : Boolean(request.headers.get("x-vercel-cron"));
-  if (!authorized) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (sunday && londonDateIso() < "2026-12-20") {
+    return NextResponse.json({ ok: true, sent: 0, reason: "The Sunday roundup starts on 20 December 2026." });
+  }
   const client = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
-  return runDigest(client);
+  return runDigest(client, undefined, sunday);
 }
 
 export async function POST(request: NextRequest) {
@@ -103,16 +138,16 @@ export async function POST(request: NextRequest) {
   return runDigest(client, { userId: user.id, email: user.email, preview: body.action === "preview" });
 }
 
-async function runDigest(client: SupabaseClient, catchUp?: { userId: string; email?: string; preview: boolean }) {
+async function runDigest(client: SupabaseClient, catchUp?: { userId: string; email?: string; preview: boolean }, sunday = false) {
   const now = new Date();
   const today = londonDateIso(now);
   const weekday = new Date(`${today}T12:00:00Z`).getUTCDay();
-  if (!catchUp && weekday !== 1) {
-    return NextResponse.json({ ok: true, sent: 0, reason: "The weekly digest runs on Mondays." });
+  if (!catchUp && weekday !== (sunday ? 0 : 1)) {
+    return NextResponse.json({ ok: true, sent: 0, reason: sunday ? "The roundup runs on Sundays." : "The weekly digest runs on Mondays." });
   }
   const weekStart = addDays(today, -((weekday + 6) % 7));
   const windowEnd = addDays(weekStart, 7);
-  const auditAction = catchUp ? "masters_catch_up_20261213" : "fixture_weekly_digest";
+  const auditAction = catchUp ? "masters_catch_up_20261213" : sunday ? "fixture_sunday_roundup" : "fixture_weekly_digest";
 
   let competitionsQuery = client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
   if (catchUp) competitionsQuery = competitionsQuery.in("name", ["Greenhithe Legion Masters Pool 2026", "Greenhithe Legion Masters Snooker 2026"]);
@@ -190,10 +225,23 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       const exceptionUntil = deadlineExceptionByMatch.get(match.id) ?? null;
       const finalDeadline = getLeagueFixtureEffectiveFinalDeadline(deadlineScheduledFor, competitionName, exceptionUntil);
       if (!originalDeadline || !finalDeadline) continue;
+      const pendingResult = pendingResults.has(match.id);
+      const pendingReschedule = pendingReschedules.has(match.id);
+      const approvedReschedule = latestApprovedRescheduleByMatch.has(match.id);
+      const normalDeadline = sunday ? getLeagueFixtureFinalDeadline(deadlineScheduledFor, competitionName) : null;
+      const rescheduleWeeks = sunday && normalDeadline && linkedUser && !approvedReschedule ? [-7, 7, 14].map((days) => addDays(deadlineScheduledFor.slice(0, 10), days)).filter((week) => {
+        const deadline = getLeagueFixtureDeadline(week, competitionName);
+        return deadline && deadline > now && deadline <= normalDeadline && week !== displayScheduledFor.slice(0, 10);
+      }) : [];
+      const sundayStatus = normalDeadline ? sundayFixtureStatus({
+        now, today, opensOn: addDays(deadlineScheduledFor.slice(0, 10), -7), normalDeadline, finalDeadline, finalDate: londonDateIso(finalDeadline),
+        pendingResult, pendingReschedule, approvedReschedule, rescheduleWeeks,
+      }) : null;
+      if (sunday && !sundayStatus) continue;
       const status = fixtureDigestStatus({
-        hasPendingResult: pendingResults.has(match.id), hasPendingReschedule: pendingReschedules.has(match.id),
+        hasPendingResult: pendingResult, hasPendingReschedule: pendingReschedule,
         scheduledFor: displayScheduledFor, weekStart, windowEnd, originalDeadline, finalDeadline, now,
-      });
+      }) ?? (sundayStatus ? "outstanding" : null);
       if (!status) continue;
       const entry = entryByCompetitionPlayer.get(`${match.competition_id}:${playerId}`);
       const item: DigestItem = {
@@ -204,6 +252,9 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
         finalDeadline,
         fixtureUrl: fixtureEmailUrl(match.id, Boolean(linkedUser), entry?.fixture_access_token),
         status,
+        ...(sundayStatus && normalDeadline ? { sunday: { status: sundayStatus, detail: sundayDetail(sundayStatus, {
+          pendingResult, pendingReschedule, approvedReschedule, exceptionalDeadline: finalDeadline > normalDeadline, normalDeadline, rescheduleWeeks,
+        }) } } : {}),
       };
       if (status === "result_review" || status === "reschedule_review") awaitingReview.push(item);
       else if (status === "scheduled") upcoming.push(item);
@@ -214,22 +265,25 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       const signup = signupById.get(entry.public_signup_id ?? "");
       return [contactByEntry.get(entry.id)?.email?.trim(), signup?.email?.trim()].filter(Boolean) as string[];
     });
-    const email = candidateEmails[0] || linkedUser?.email?.trim() || null;
+    if (sunday && !upcoming.length && !outstanding.length && !awaitingReview.length) continue;
+    const email = (sunday ? linkedUser?.email?.trim() || candidateEmails[0] : candidateEmails[0] || linkedUser?.email?.trim()) || null;
     if (!email) { skipped += 1; noEmail += 1; continue; }
     ready += 1;
     if (catchUp?.preview) continue;
     const playerName = names.get(playerId) || "Player";
     const byDeadline = (a: DigestItem, b: DigestItem) => a.finalDeadline.getTime() - b.finalDeadline.getTime();
-    const groups = [
+    const groups = (sunday ? sundayGroups.map(([status, heading]) => ({
+      heading, items: [...upcoming, ...outstanding, ...awaitingReview].filter((item) => item.sunday?.status === status).sort(byDeadline),
+    })) : [
       { heading: "Scheduled this week", items: upcoming.sort((a, b) => a.weekBeginning.localeCompare(b.weekBeginning)) },
       { heading: "Other outstanding fixtures", items: outstanding.sort(byDeadline) },
       { heading: "Awaiting organiser review", items: awaitingReview.sort(byDeadline) },
-    ].filter(({ items }) => items.length);
+    ]).filter(({ items }) => items.length);
     const clearMessage = "You have no fixtures scheduled this week and no outstanding fixtures or requests awaiting review.";
     const sections = groups.map(({ heading, items }) =>
       `<h2 style="margin:22px 0 10px;font-size:19px;color:#0f172a">${heading}</h2>${items.map(itemHtml).join("")}`
     ).join("") || `<p>${clearMessage}</p>`;
-    const intro = catchUp ? catchUpMessage : `Here is your Monday Rack & Frame fixture update for the week beginning ${displayWeek(weekStart)}.`;
+    const intro = catchUp ? catchUpMessage : sunday ? "Here are your outstanding club fixtures across competitions. Start with any due today. If you’ve already played, submit the result rather than requesting a move." : `Here is your Monday Rack & Frame fixture update for the week beginning ${displayWeek(weekStart)}.`;
     const textLines = [
       `Hi ${playerName.split(/\s+/)[0]},`,
       "",
@@ -246,7 +300,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       "Rack & Frame Club",
     ];
     const html = brandedEmail({
-      eyebrow: catchUp ? "Masters catch-up" : "Monday fixture update",
+      eyebrow: catchUp ? "Masters catch-up" : sunday ? "Sunday outstanding-fixture roundup" : "Monday fixture update",
       title: "Your fixtures and outstanding matches",
       intro: `Hi ${playerName.split(/\s+/)[0]}, ${intro} All times are UK time.`,
       bodyHtml: `${sections}<p style="margin:18px 0 0;font-size:13px">If a button does not open, copy this address into your browser and sign in if prompted:<br><a href="${myFixturesUrl}">${myFixturesUrl}</a></p>`,
@@ -254,10 +308,10 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       footerNote: "This update is from Rack & Frame Club. Replies are not monitored.",
     });
     try {
-      if (catchUp) await new Promise((resolve) => setTimeout(resolve, 600));
-      const result = await sendEmail({ to: email, subject: catchUp ? "Masters Pool & Snooker — fixture catch-up by Sunday 13 December" : `Your Rack & Frame fixture update — ${displayWeek(weekStart)}`, text: textLines.join("\n"), html, replyTo: null, idempotencyKey: catchUp ? `${auditAction}/${playerId}` : undefined });
+      if (catchUp || sunday) await new Promise((resolve) => setTimeout(resolve, 650));
+      const result = await sendEmail({ to: email, subject: catchUp ? "Masters Pool & Snooker — fixture catch-up by Sunday 13 December" : sunday ? `Your outstanding club fixtures — ${displayWeek(today)}` : `Your Rack & Frame fixture update — ${displayWeek(weekStart)}`, text: textLines.join("\n"), html, replyTo: null, idempotencyKey: catchUp ? `${auditAction}/${playerId}` : sunday ? `${auditAction}/${today}/${playerId}` : undefined, retryRateLimit: sunday });
       sent += 1;
-      const audit = await client.from("audit_logs").insert({ actor_user_id: catchUp?.userId ?? null, actor_email: catchUp?.email ?? null, actor_role: catchUp ? "super" : "system", action: `${auditAction}_sent`, entity_type: "player", entity_id: playerId, summary: `${catchUp ? "Masters catch-up email" : "Monday fixture digest"} sent to ${email}.`, meta: { recipient: email, week_start: weekStart, upcoming_count: upcoming.length, outstanding_count: outstanding.length, review_count: awaitingReview.length, provider: result.provider, message_id: result.messageId } });
+      const audit = await client.from("audit_logs").insert({ actor_user_id: catchUp?.userId ?? null, actor_email: catchUp?.email ?? null, actor_role: catchUp ? "super" : "system", action: `${auditAction}_sent`, entity_type: "player", entity_id: playerId, summary: `${catchUp ? "Masters catch-up email" : sunday ? "Sunday fixture roundup" : "Monday fixture digest"} sent to ${email}.`, meta: { recipient: email, week_start: weekStart, upcoming_count: upcoming.length, outstanding_count: outstanding.length, review_count: awaitingReview.length, provider: result.provider, message_id: result.messageId } });
       if (audit.error) auditFailures += 1;
     } catch (error) {
       failed += 1;

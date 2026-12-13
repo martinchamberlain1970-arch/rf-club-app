@@ -9,6 +9,10 @@
       "schedule": "15 8 * * 0"
     },
     {
+      "path": "/api/cron/fixture-digests?mode=sunday",
+      "schedule": "15 8 * * 0"
+    },
+    {
       "path": "/api/cron/fixture-digests",
       "schedule": "0 9 * * 1"
     },

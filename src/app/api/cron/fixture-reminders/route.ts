@@ -14,6 +14,7 @@ const cronSecret = process.env.CRON_SECRET;
 // This project-wide Vercel credential is provisioned for the Sunday job only.
 const legacyRemindersSecret = process.env.LEGACY_LEAGUE_CRON_SECRET;
 const sundayReminderStartsAt = new Date("2026-12-20T00:00:00Z");
+export const maxDuration = 120;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type ReminderPhase = "overdue" | "final" | "sunday_last_chance";
@@ -134,7 +135,8 @@ async function sendFixtureReminder(
       footerNote: "This is an automated fixture reminder from Rack & Frame Club. Replies are not monitored.",
     });
     try {
-      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null,
+      if (lastChance) await new Promise((resolve) => setTimeout(resolve, 650));
+      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null, retryRateLimit: lastChance,
         idempotencyKey: lastChance ? `fixture-last-chance/${match.id}/${playerId}/${finalDeadline.toISOString()}` : undefined });
       sent += 1;
       try {

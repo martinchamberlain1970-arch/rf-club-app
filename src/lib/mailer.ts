@@ -18,6 +18,7 @@ type SendEmailInput = {
   fromName?: string;
   replyTo?: string | null;
   idempotencyKey?: string;
+  retryRateLimit?: boolean;
 };
 
 export async function sendEmail(input: SendEmailInput) {
@@ -28,7 +29,7 @@ export async function sendEmail(input: SendEmailInput) {
   const replyTo = input.replyTo === null
     ? undefined
     : input.replyTo?.trim() || process.env.EMAIL_REPLY_TO?.trim() || undefined;
-  const response = await fetch("https://api.resend.com/emails", {
+  const request = {
     method: "POST",
     headers: {
       Authorization: `Bearer ${requiredEnv("RESEND_API_KEY")}`,
@@ -45,7 +46,17 @@ export async function sendEmail(input: SendEmailInput) {
       text: input.text,
       html: input.html,
     }),
-  });
+  };
+  let response = await fetch("https://api.resend.com/emails", request);
+  for (let attempt = 0; input.retryRateLimit && response.status === 429 && attempt < 3; attempt++) {
+    const header = response.headers.get("retry-after");
+    const seconds = header ? Number(header) : 1;
+    if (Number.isFinite(seconds) && seconds > 10) break;
+    await response.body?.cancel();
+    const delay = Number.isFinite(seconds) ? Math.max(1000, seconds * 1000) : 1000;
+    await new Promise((resolve) => setTimeout(resolve, delay + Math.floor(Math.random() * 400)));
+    response = await fetch("https://api.resend.com/emails", request);
+  }
   const result = await response.json().catch(() => ({})) as { id?: string; message?: string; name?: string };
   if (!response.ok || !result.id) throw new Error(result.message || result.name || `Resend returned ${response.status}.`);
   return { messageId: result.id, provider: "Resend" as const };
