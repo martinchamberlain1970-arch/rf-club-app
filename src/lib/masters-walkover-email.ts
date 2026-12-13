@@ -8,6 +8,7 @@ type EmailStatus = "accepted" | "no_email" | "failed";
 
 export async function sendMastersWalkoverEmails(client: SupabaseClient, award: {
   matchId: string; winnerId: string; awarded: number; actorId: string; actorEmail: string;
+  retry?: { awardId: string; playerIds: string[] };
 }) {
   const { data: match, error } = await client.from("matches").select("competition_id,status,winner_player_id,player1_id,player2_id").eq("id", award.matchId).maybeSingle();
   if (error || !match || match.status !== "complete" || match.winner_player_id !== award.winnerId || !match.player1_id || !match.player2_id || ![1, 3].includes(award.awarded)) {
@@ -28,9 +29,11 @@ export async function sendMastersWalkoverEmails(client: SupabaseClient, award: {
   };
   const winnerName = candidateFor(award.winnerId)?.playerName || "The awarded winner";
   const points = award.awarded === 3 ? "The winner receives 3 league points and their opponent receives none. Awarded racks do not count towards rack difference." : "Neither player receives any league points.";
-  const attemptId = crypto.randomUUID();
+  const attemptId = award.retry ? `retry-${award.retry.awardId}` : crypto.randomUUID();
+  const retryPlayerIds = award.retry?.playerIds;
+  const recipients = retryPlayerIds ? participants.filter((id) => retryPlayerIds.includes(id)) : participants;
 
-  const statuses = await Promise.all(participants.map(async (playerId): Promise<EmailStatus> => {
+  const statuses = await Promise.all(recipients.map(async (playerId): Promise<EmailStatus> => {
     const candidate = candidateFor(playerId);
     const to = candidate?.email?.trim().toLowerCase();
     let status: EmailStatus = contacts[participants.indexOf(playerId)]?.status === "rejected" ? "failed" : "no_email";
@@ -52,7 +55,7 @@ export async function sendMastersWalkoverEmails(client: SupabaseClient, award: {
         primaryButton: { label: "View fixture", url: link }, footerNote: "This is an automated Rack & Frame Information email. Replies are not monitored.",
       });
       try {
-        const sent = await sendEmail({ to, subject, text, html, fromAddress: "information@rackandframe.app", fromName: "Rack & Frame Information", replyTo: null, idempotencyKey: `masters-walkover/${award.matchId}/${attemptId}/${playerId}`, retryRateLimit: true });
+        const sent = await sendEmail({ to, subject, text, html, replyTo: null, idempotencyKey: `masters-walkover/${award.matchId}/${attemptId}/${playerId}`, retryRateLimit: true });
         messageId = sent.messageId;
         status = "accepted";
       } catch (error) {

@@ -76,3 +76,41 @@ export async function POST(request: NextRequest) {
     });
   return NextResponse.json({ awarded: data, emails });
 }
+
+export async function PUT(request: NextRequest) {
+  const auth = await authorize(request);
+  if (auth instanceof NextResponse) return auth;
+  const { client, user } = auth;
+  const body = await request.json().catch(() => null);
+  const matchId = String(body?.matchId ?? "");
+  if (!uuid.test(matchId)) return NextResponse.json({ error: "Choose a valid fixture." }, { status: 400 });
+
+  const [latest, frames] = await Promise.all([
+    client.from("audit_logs").select("id,created_at,meta").eq("entity_type", "match").eq("entity_id", matchId)
+      .eq("action", "match_walkover_awarded").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    client.from("frames").select("winner_player_id,masters_walkover_award").eq("match_id", matchId),
+  ]);
+  const award = latest.data;
+  const winnerId = award?.meta?.winner_player_id;
+  const awarded = award?.meta?.awardedScore === "3-0" ? 3 : award?.meta?.awardedScore === "1-0" ? 1 : 0;
+  if (latest.error || frames.error || !award || !uuid.test(String(winnerId ?? "")) || !awarded ||
+      frames.data?.length !== awarded || frames.data.some((frame) => !frame.masters_walkover_award || frame.winner_player_id !== winnerId)) {
+    return NextResponse.json({ error: "The saved Masters walkover could not be verified. No emails were sent." }, { status: 409 });
+  }
+  const previous = await client.from("audit_logs").select("action,meta").eq("entity_type", "match").eq("entity_id", matchId)
+    .gte("created_at", award.created_at).in("action", ["masters_walkover_email_failed", "masters_walkover_email_accepted"]);
+  if (previous.error) return NextResponse.json({ error: "Email history could not be checked. No emails were sent." }, { status: 500 });
+  const accepted = new Set(previous.data.filter((row) => row.action === "masters_walkover_email_accepted").map((row) => row.meta?.player_id));
+  const playerIds = [...new Set(previous.data.filter((row) => row.action === "masters_walkover_email_failed")
+    .map((row) => String(row.meta?.player_id ?? "")).filter((id) => uuid.test(id) && !accepted.has(id)))];
+  if (!playerIds.length) return NextResponse.json({ emails: { accepted: 0, noEmail: 0, failed: 0 } });
+  try {
+    const emails = await sendMastersWalkoverEmails(client, {
+      matchId, winnerId, awarded, actorId: user.id, actorEmail: superEmail, retry: { awardId: String(award.id), playerIds },
+    });
+    return NextResponse.json({ emails });
+  } catch (error) {
+    console.error("Masters walkover notification retry failed", { matchId, error });
+    return NextResponse.json({ error: "The failed emails could not be retried. The walkover was not changed." }, { status: 500 });
+  }
+}

@@ -33,13 +33,13 @@ function setup({ missing = false, fail = false, status = "complete" } = {}) {
     assert.ok(["matches", "competition_entries", "audit_logs"].includes(table));
     return query;
   } };
-  return { sends, audits, notify: (awarded) => exports.sendMastersWalkoverEmails(client, { matchId: "fixture", winnerId: "one", awarded, actorId: "admin", actorEmail: "admin@example.test" }) };
+  return { sends, audits, notify: (awarded, retry) => exports.sendMastersWalkoverEmails(client, { matchId: "fixture", winnerId: "one", awarded, actorId: "admin", actorEmail: "admin@example.test", retry }) };
 }
 
 test("Pool sends separate 3–0 notices through the system sender and uses each player's own link", async () => {
   const { sends, audits, notify } = setup();
   assert.equal((await notify(3)).accepted, 2);
-  assert.equal(sends[0].fromAddress, "information@rackandframe.app");
+  assert.ok(sends.every((message) => message.fromAddress === undefined && message.replyTo === null));
   assert.match(sends[0].text, /3–0.*walkover/);
   assert.match(sends[0].text, /3 league points/);
   assert.match(sends[0].text, /alice-link/);
@@ -68,4 +68,15 @@ test("a walkover that is not recorded cannot send notifications", async () => {
   const { sends, notify } = setup({ status: "pending" });
   await assert.rejects(notify(3), /could not be verified/);
   assert.equal(sends.length, 0);
+});
+
+test("a retry targets only the selected fixture participant and uses a stable Resend key", async () => {
+  const { sends, notify } = setup();
+  const retry = { awardId: "award", playerIds: ["two", "outsider"] };
+  assert.equal((await notify(3, retry)).accepted, 1);
+  assert.equal((await notify(3, retry)).accepted, 1);
+  assert.deepEqual(sends.map(({ to, idempotencyKey }) => [to, idempotencyKey]), [
+    ["bob@example.test", "masters-walkover/fixture/retry-award/two"],
+    ["bob@example.test", "masters-walkover/fixture/retry-award/two"],
+  ]);
 });

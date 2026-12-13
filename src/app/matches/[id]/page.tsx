@@ -417,6 +417,7 @@ export default function MatchPage() {
   const [competition, setCompetition] = useState<CompetitionSettings | null>(null);
   const [frames, setFrames] = useState<FrameInput[]>([]);
   const [mastersWalkoverRecorded, setMastersWalkoverRecorded] = useState(false);
+  const [walkoverEmailStatus, setWalkoverEmailStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(() => Boolean(supabase));
   const [saving, setSaving] = useState(false);
   const [savingStage, setSavingStage] = useState<string | null>(null);
@@ -1986,6 +1987,30 @@ export default function MatchPage() {
     setInfoModal({ title: "Fixture Voided", description: "This fixture has been marked void. No points are awarded." });
   };
 
+  async function retryWalkoverEmails() {
+    if (!supabase || !match || !admin.isSuper || !isSavedMastersWalkover || saving) return;
+    setSaving(true);
+    setWalkoverEmailStatus("Retrying failed emails…");
+    try {
+      const token = (await supabase.auth.getSession()).data.session?.access_token;
+      if (!token) throw new Error("Sign in again before retrying emails.");
+      const response = await fetch("/api/admin/masters-walkover", {
+        method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ matchId: match.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "The emails could not be retried.");
+      const { accepted, failed, noEmail } = result.emails;
+      setWalkoverEmailStatus(accepted || failed || noEmail ? [
+        accepted ? `${accepted} ${accepted === 1 ? "email was" : "emails were"} accepted by Resend.` : "",
+        failed ? `${failed} ${failed === 1 ? "email still needs" : "emails still need"} attention.` : "",
+        noEmail ? `${noEmail} ${noEmail === 1 ? "player has" : "players have"} no email address.` : "",
+      ].filter(Boolean).join(" ") : "No failed walkover emails to retry.");
+    } catch (error) {
+      setWalkoverEmailStatus(error instanceof Error ? error.message : "The emails could not be retried.");
+    } finally { setSaving(false); }
+  }
+
   const reopenFixtureAsSuperUser = async () => {
     const client = supabase;
     if (!client || !match || !admin.isSuper || !admin.userId) return;
@@ -2766,11 +2791,13 @@ export default function MatchPage() {
                     <p className="font-semibold">Walkover: {match.winner_player_id === teams.team1Rep ? teams.team1Label : teams.team2Label} wins {mastersAwardScore}. {competition.sport_type === "snooker" ? "No league points." : "3 league points; no racks played."}</p>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => router.push(canAdminManageMatch ? "/outstanding-fixtures" : "/my-fixtures")} className={buttonSecondaryClass}>Back to fixtures</button>
+                      {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={retryWalkoverEmails}>Retry failed walkover emails</button> : null}
                       {admin.isSuper && !isArchived ? <button type="button" disabled={saving} className={buttonSecondaryClass} onClick={() => setConfirmModal({
                         title: "Reopen saved walkover?", description: "This removes the awarded result and reopens the fixture for correction.", confirmLabel: "Reopen fixture",
                         onConfirm: async () => { setConfirmModal(null); await reopenFixtureAsSuperUser(); },
                       })}>Reopen fixture</button> : null}
                     </div>
+                    {walkoverEmailStatus ? <p role="status">{walkoverEmailStatus}</p> : null}
                   </div>
                 ) : isByeMatch ? (
                   <p className="mt-2 text-sm text-slate-700">This match is a BYE. The Winner auto-advanced.</p>
