@@ -3,7 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
-import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
+import { fixtureDigestEmail, fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
 import { sundayFixtureStatus, sundayRescheduleWeeks, type SundayFixtureStatus } from "@/lib/sunday-fixture-roundup";
 
@@ -268,12 +268,13 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       else outstanding.push(item);
     }
     const candidateEntries = entries.filter((entry) => entry.player_id === playerId);
-    const candidateEmails = candidateEntries.flatMap((entry) => {
-      const signup = signupById.get(entry.public_signup_id ?? "");
-      return [contactByEntry.get(entry.id)?.email?.trim(), signup?.email?.trim()].filter(Boolean) as string[];
-    });
     if (sunday && !upcoming.length && !outstanding.length && !awaitingReview.length) continue;
-    const email = (sunday ? linkedUser?.email?.trim() || candidateEmails[0] : candidateEmails[0] || linkedUser?.email?.trim()) || null;
+    const email = fixtureDigestEmail({
+      savedContacts: candidateEntries.map((entry) => contactByEntry.get(entry.id)?.email),
+      signupContacts: candidateEntries.map((entry) => signupById.get(entry.public_signup_id ?? "")?.email),
+      linkedEmail: linkedUser?.email,
+      sunday,
+    });
     if (!email) { skipped += 1; noEmail += 1; continue; }
     ready += 1;
     if (catchUp?.preview) continue;

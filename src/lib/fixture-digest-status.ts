@@ -15,3 +15,15 @@ export function fixtureDigestStatus(input: {
   if (input.originalDeadline < input.now || input.scheduledFor < input.weekStart) return "outstanding";
   return null;
 }
+export function fixtureDigestEmail({ savedContacts, signupContacts, linkedEmail, sunday }: {
+  savedContacts: (string | null | undefined)[];
+  signupContacts: (string | null | undefined)[];
+  linkedEmail?: string | null;
+  sunday: boolean;
+}): string | null {
+  const firstEmail = (emails: (string | null | undefined)[]) => emails.map((email) => email?.trim()).find(Boolean);
+  // An explicitly saved fixture address takes priority over the sign-in account.
+  return firstEmail(savedContacts) || (sunday
+    ? linkedEmail?.trim() || firstEmail(signupContacts)
+    : firstEmail(signupContacts) || linkedEmail?.trim()) || null;
+}
