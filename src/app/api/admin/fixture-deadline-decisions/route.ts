@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
   if (approvedReschedules.error || deadlineException.error) return NextResponse.json({ error: approvedReschedules.error?.message ?? deadlineException.error?.message }, { status: 400 });
   const deadlineScheduledFor = buildLeagueFixtureAnchorMap(approvedReschedules.data ?? []).get(matchId) ?? matchResult.data.scheduled_for;
   const reviewUntil = getLeagueFixtureWalkoverReviewUntil(deadlineScheduledFor, competitionResult.data?.name, deadlineException.data?.extended_until ?? null);
-  if (!reviewUntil || reviewUntil > new Date()) return NextResponse.json({ error: "The fixture's final playing deadline has not passed yet." }, { status: 409 });
+  if (!reviewUntil || reviewUntil > new Date()) return NextResponse.json({ error: "The fixture's final submission deadline has not passed yet." }, { status: 409 });
   const [submission, reschedule] = await Promise.all([
     auth.client.from("result_submissions").select("id").eq("match_id", matchId).in("status", ["pending", "approved"]).limit(1).maybeSingle(),
     auth.client.from("league_reschedule_requests").select("id").eq("match_id", matchId).eq("status", "pending").limit(1).maybeSingle(),

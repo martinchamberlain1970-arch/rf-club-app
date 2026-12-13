@@ -2,7 +2,7 @@ import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 const LONDON_TIME_ZONE = "Europe/London";
 const TRANSITION_GRACE_WEEK_END = "2026-11-22";
-const MASTERS_SUNDAY_EARLY_CLOSE_FROM = "2026-12-20";
+const MASTERS_SUNDAY_PLAY_CUTOFF_FROM = "2026-12-13";
 
 type ApprovedRescheduleAnchor = {
   match_id: string;
@@ -53,11 +53,9 @@ function londonOffsetMs(at: Date) {
   return Date.UTC(value("year"), value("month") - 1, value("day"), value("hour"), value("minute"), value("second")) - at.getTime();
 }
 
-export function getLeagueFixtureDeadlineTime(competitionName: string | null | undefined, dateValue?: string) {
-  if (!isLegionMastersLeague(competitionName)) return "21:00";
-  if (!dateValue) return "18:00"; // The published Sunday rule for upcoming fixture weeks.
-  const date = dateValue.slice(0, 10);
-  return date >= MASTERS_SUNDAY_EARLY_CLOSE_FROM && new Date(`${date}T12:00:00Z`).getUTCDay() === 0 ? "18:00" : "22:30";
+/** App submission deadline, not the time play must finish at the club. */
+export function getLeagueFixtureDeadlineTime(competitionName: string | null | undefined) {
+  return isLegionMastersLeague(competitionName) ? "22:30" : "21:00";
 }
 
 function dateDaysAfter(scheduledFor: string | null | undefined, days: number) {
@@ -71,18 +69,33 @@ export function getLeagueFixtureDeadline(scheduledFor: string | null | undefined
   return getLeagueFixtureDeadlineOnDate(dateDaysAfter(scheduledFor, 6), competitionName);
 }
 
-export function getLeagueFixtureDeadlineOnDate(dateValue: string | null | undefined, competitionName?: string | null) {
+function londonTimeOnDate(dateValue: string | null | undefined, time: string) {
   if (!dateValue) return null;
   const [year, month, day] = dateValue.slice(0, 10).split("-").map(Number);
   if (!year || !month || !day) return null;
-  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName, dateValue).split(":").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
   const wallClockGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
   return new Date(wallClockGuess.getTime() - londonOffsetMs(wallClockGuess));
 }
 
+export function getLeagueFixtureDeadlineOnDate(dateValue: string | null | undefined, competitionName?: string | null) {
+  return londonTimeOnDate(dateValue, getLeagueFixtureDeadlineTime(competitionName));
+}
+
+/** Where the club closes early, players still have until the later app deadline to submit. */
+export function getLeagueFixturePlayingCutoff(submissionDeadline: Date, competitionName?: string | null) {
+  if (!isLegionMastersLeague(competitionName)) return submissionDeadline;
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: LONDON_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" }).formatToParts(submissionDeadline);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((value) => value.type === type)?.value;
+  const date = `${part("year")}-${part("month")}-${part("day")}`;
+  return part("weekday") === "Sun" && date >= MASTERS_SUNDAY_PLAY_CUTOFF_FROM
+    ? londonTimeOnDate(date, "18:00") ?? submissionDeadline
+    : submissionDeadline;
+}
+
 function getTransitionGraceDeadline(competitionName?: string | null) {
   const [year, month, day] = TRANSITION_GRACE_WEEK_END.split("-").map(Number);
-  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName, TRANSITION_GRACE_WEEK_END).split(":").map(Number);
+  const [hour, minute] = getLeagueFixtureDeadlineTime(competitionName).split(":").map(Number);
   const wallClockGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
   return new Date(wallClockGuess.getTime() - londonOffsetMs(wallClockGuess));
 }
@@ -100,7 +113,7 @@ export function getLeagueFixtureFinalDeadline(scheduledFor: string | null | unde
   const originalDeadline = getLeagueFixtureDeadline(scheduledFor, competitionName);
   if (!originalDeadline) return null;
   const finalDate = dateDaysAfter(scheduledFor, 20);
-  const standardFinalDeadline = isLegionMastersLeague(competitionName) && finalDate && finalDate >= MASTERS_SUNDAY_EARLY_CLOSE_FROM
+  const standardFinalDeadline = isLegionMastersLeague(competitionName) && finalDate && finalDate >= MASTERS_SUNDAY_PLAY_CUTOFF_FROM
     ? getLeagueFixtureDeadlineOnDate(finalDate, competitionName)!
     : new Date(originalDeadline.getTime() + 14 * 24 * 60 * 60 * 1000);
 
@@ -141,7 +154,7 @@ export function getAvailableFixtureRescheduleWeeks(
   return (approved ? [-7, 0, 7, 14] : [-7, 7, 14]).flatMap((offset) => {
     const week = dateDaysAfter(original, offset);
     const end = getLeagueFixtureDeadline(week, competitionName);
-    return week && (!approved || week > approved) && end && end > now && end <= finalDeadline ? [week] : [];
+    return week && (!approved || week > approved) && end && getLeagueFixturePlayingCutoff(end, competitionName) > now && end <= finalDeadline ? [week] : [];
   });
 }
 
@@ -155,7 +168,7 @@ export function getLeagueFixturePlayingDates(originalWeek: string | null | undef
     const start = (index - 1) * 7;
     return { label, from: dateAt(start), to: dateAt(start + 6) };
   });
-  return { weeks, closesAt: closesAt.toISOString() };
+  return { weeks, closesAt: closesAt.toISOString(), playClosesAt: getLeagueFixturePlayingCutoff(closesAt, competitionName).toISOString() };
 }
 
 /** Legacy claim-window helper retained for existing recorded deadline cases. */
@@ -164,7 +177,7 @@ export function getLeagueFixtureClaimWindowOpens(scheduledFor: string | null | u
   return finalDeadline ? new Date(finalDeadline.getTime() - 7 * 24 * 60 * 60 * 1000) : null;
 }
 
-/** Legacy-named helper: unresolved fixtures become void as soon as the final playing deadline passes. */
+/** Legacy-named helper: unresolved fixtures are eligible for voiding after the submission deadline. */
 export function getLeagueFixtureWalkoverReviewUntil(scheduledFor: string | null | undefined, competitionName?: string | null, exceptionUntil?: string | null) {
   return getLeagueFixtureEffectiveFinalDeadline(scheduledFor, competitionName, exceptionUntil);
 }

@@ -8,6 +8,7 @@ import ConfirmModal from "@/components/ConfirmModal";
 import useAdminStatus from "@/components/useAdminStatus";
 import { supabase } from "@/lib/supabase";
 import { getLeagueFixtureDeadlineTime } from "@/lib/league-deadline";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 type Competition = {
   id: string;
@@ -816,7 +817,7 @@ export default function CompetitionSignupPage() {
                       </p>
                       {competition.competition_format === "league" ? (
                         <p className="mt-1 text-xs text-slate-600">
-                          Weekly fixtures are expected to be completed by {getLeagueFixtureDeadlineTime(competition.name)} on Sunday. Unresolved fixtures then go to the Super User, who can accept a sole submission, award a genuine no-show, or void the fixture.
+                          {isLegionMastersLeague(competition.name) ? "Finish playing by 18:00 on Sunday. " : ""}Submit the result or a permitted reschedule request by {getLeagueFixtureDeadlineTime(competition.name)} on Sunday. Unresolved fixtures then go to the Super User, who can accept a sole submission, award a genuine no-show, or void the fixture.
                         </p>
                       ) : null}
                     </div>

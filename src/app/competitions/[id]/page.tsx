@@ -2302,7 +2302,7 @@ export default function CompetitionPage() {
                     <p className="mt-1 text-sm text-slate-600">
                       {isOneDayLeague
                         ? `All round-robin fixtures are played on the competition date. Each ${scoringUnit} won adds one league point.${Number(competition.league_finals_size ?? 0) === 4 ? ` The top four advance to best-of-${competition.league_semi_final_best_of ?? 3} semi-finals and a best-of-${competition.league_final_best_of ?? 5} final.` : ""}`
-                        : `Each fixture week runs from Monday 13:00 to Sunday ${getLeagueFixtureDeadlineTime(competition.name)}. Each ${scoringUnit} won adds one league point. ${leagueForfeitText}`}
+                        : `Each fixture week starts on Monday at 13:00. ${isLegionMastersLeague(competition.name) ? "Finish playing by 18:00 on Sunday. " : ""}Submit the result or a permitted reschedule request by Sunday ${getLeagueFixtureDeadlineTime(competition.name)}. Each ${scoringUnit} won adds one league point. ${leagueForfeitText}`}
                     </p>
                   </div> : null}
                   {showAdminArea("settings") ? <div className="mt-3 flex flex-wrap gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">

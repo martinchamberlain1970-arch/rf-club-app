@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
-import { getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
 import { fixtureEmailUrl, myFixturesUrl } from "@/lib/fixture-email-links";
 import { isSundayLastChance } from "@/lib/fixture-last-chance";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
@@ -118,17 +118,19 @@ export async function POST(request: NextRequest) {
   if (!originalDeadline || !finalDeadline) return NextResponse.json({ error: "This fixture does not have a playing deadline." }, { status: 400 });
   const originalWeekPassed = originalDeadline.getTime() < Date.now();
   const overdue = finalDeadline.getTime() < Date.now();
+  const playCutoff = getLeagueFixturePlayingCutoff(finalDeadline, competitionName);
+  const deadlineText = `Finish playing by ${formatDeadline(playCutoff)}. Submit the result or an eligible reschedule request by ${formatDeadline(finalDeadline)}. All times are UK time.`;
   const rescheduled = Boolean(rescheduleResult.data?.length);
   const statusText = overdue
-    ? "This fixture has passed its final four-week playing deadline."
+    ? "This fixture has passed its final submission deadline."
     : rescheduled
       ? "This fixture has been rescheduled and is still waiting to be played."
       : originalWeekPassed
         ? "The original fixture week has passed, but the match remains inside its four-week playing window."
         : "This fixture is still waiting to be played.";
   const actionText = overdue
-    ? "Please open the fixture now. If no result or valid reschedule is recorded by the final playing deadline, the fixture will be voided and neither player will receive points."
-    : `Please arrange and complete the fixture by ${formatDeadline(finalDeadline)}. If you agree a permitted different week, submit the reschedule request in Rack & Frame so the organiser can approve it.`;
+    ? "Please contact the organiser. The fixture can be voided with no points if it remains unresolved."
+    : deadlineText;
   const lastChance = isLegionMastersLeague(competitionName) && isSundayLastChance(new Date(), finalDeadline);
   if (body?.lastChanceOnly === true && !lastChance) return NextResponse.json({ error: "This fixture is no longer due today." }, { status: 409 });
   const alreadySent = new Set<string>();
@@ -167,8 +169,8 @@ export async function POST(request: NextRequest) {
       continue;
     }
     const subject = `${lastChance ? "Masters fixture due today" : overdue ? "Action needed: overdue fixture" : "Fixture reminder"}: ${playerName} vs ${opponentName}`;
-    const timing = lastChance ? `Today is your last day to play this fixture. The playing window closes ${formatDeadline(finalDeadline)} (UK time).` : statusText;
-    const instruction = lastChance ? "Please play today and submit the result. If you can’t play, request a reschedule in the Club app today if a permitted date is available, or contact the organiser about an exception. A request is not an approved reschedule. Without a result or valid reschedule, the fixture can be voided with no points to either player." : actionText;
+    const timing = lastChance ? `Today is your last day for this fixture. ${deadlineText}` : statusText;
+    const instruction = lastChance ? "If you can’t play by the playing cut-off, contact the organiser about an exception or request a reschedule in the app if it offers a permitted date. A request is not approval. If the fixture remains unresolved after the submission deadline, it can be voided with no points." : actionText;
     const text = `Hi ${playerName.split(/\s+/)[0]},\n\nThis is a reminder about your ${competitionName} fixture against ${opponentName}.\n\n${timing}\n\n${instruction}\n\nView your fixture: ${fixtureUrl}\n\nIf the button does not open, copy this address into your browser: ${myFixturesUrl}\n\nRack & Frame Club`;
     const html = brandedEmail({
       eyebrow: lastChance ? "Masters fixture due today" : "Outstanding fixture reminder",

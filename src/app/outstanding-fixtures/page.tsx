@@ -6,7 +6,7 @@ import RequireAuth from "@/components/RequireAuth";
 import ScreenHeader from "@/components/ScreenHeader";
 import useAdminStatus from "@/components/useAdminStatus";
 import { logAudit } from "@/lib/audit";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureWalkoverReviewUntil, hasLeagueFixtureTransitionGrace } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff, getLeagueFixtureWalkoverReviewUntil, hasLeagueFixtureTransitionGrace } from "@/lib/league-deadline";
 import { resultSubmittedRescheduleNote } from "@/lib/reschedule-result-guard";
 import { supabase } from "@/lib/supabase";
 import { isSundayLastChance } from "@/lib/fixture-last-chance";
@@ -56,6 +56,7 @@ type OutstandingFixture = {
   playerOne: string;
   playerTwo: string;
   deadline: Date;
+  playCutoff: Date;
   awardAt: Date;
   reschedule: RescheduleRow | null;
   overdue: boolean;
@@ -223,6 +224,7 @@ export default function OutstandingFixturesPage() {
       const deadline = getLeagueFixtureEffectiveFinalDeadline(deadlineScheduledFor, competition.name, exceptionUntil);
       const awardAt = getLeagueFixtureWalkoverReviewUntil(deadlineScheduledFor, competition.name, exceptionUntil);
       if (!originalDeadline || !deadline || !awardAt) return [];
+      const playCutoff = getLeagueFixturePlayingCutoff(deadline, competition.name);
       const reschedule = latestRescheduleByMatch.get(match.id) ?? null;
       const overdue = deadline.getTime() < now.getTime();
       if (originalDeadline.getTime() >= now.getTime() && !reschedule) return [];
@@ -231,7 +233,7 @@ export default function OutstandingFixturesPage() {
         competition,
         playerOne: playerNameById.get(match.player1_id) ?? "Unknown player",
         playerTwo: playerNameById.get(match.player2_id) ?? "Unknown player",
-        deadline,
+        deadline, playCutoff,
         awardAt,
         reschedule,
         overdue,
@@ -270,7 +272,8 @@ export default function OutstandingFixturesPage() {
     const heading = `Rack & Frame — outstanding ${sport === "snooker" ? "snooker" : "pool"} fixtures`;
     const fixtureLines = sportFixtures.flatMap((fixture) => [
       `• ${fixture.playerOne} vs ${fixture.playerTwo} (${fixture.competition.name})`,
-      `  Final playing deadline: ${displayDeadline(fixture.deadline)}`,
+      ...(fixture.playCutoff < fixture.deadline ? [`  Finish playing by: ${displayDeadline(fixture.playCutoff)}`] : []),
+      `  Submit a result or reschedule request by: ${displayDeadline(fixture.deadline)}`,
       ...(fixture.graceApplied ? ["  Exceptional grace period applies until Sunday 22 November at 10:30pm."] : []),
       `  If no result or valid reschedule is recorded, the fixture will be voided with no points to either player after ${displayDeadline(fixture.awardAt)}.`,
     ]);
@@ -501,7 +504,7 @@ export default function OutstandingFixturesPage() {
 
               <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
                 <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-800">Share outstanding fixtures</p>
-                <p className="mt-1 text-sm text-emerald-950">Each WhatsApp summary includes the final playing deadline and explains that unresolved fixtures are voided with no points when that deadline passes.</p>
+                <p className="mt-1 text-sm text-emerald-950">Each WhatsApp summary includes the submission deadline and the earlier playing cut-off where it applies.</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => shareOutstandingFixtures("pool")} className="rounded-xl bg-[#25D366] px-4 py-2 text-sm font-bold text-white hover:bg-[#1faf54]">Share Pool on WhatsApp ({outstanding.filter((fixture) => fixture.competition.sport_type !== "snooker").length})</button>
                   <button type="button" onClick={() => shareOutstandingFixtures("snooker")} className="rounded-xl bg-[#25D366] px-4 py-2 text-sm font-bold text-white hover:bg-[#1faf54]">Share Snooker on WhatsApp ({outstanding.filter((fixture) => fixture.competition.sport_type === "snooker").length})</button>
@@ -563,7 +566,8 @@ export default function OutstandingFixturesPage() {
                           <p className="mt-2 text-xs font-bold uppercase tracking-[0.14em] text-teal-700">{fixture.competition.name}</p>
                           <h2 className="mt-1 text-xl font-black text-slate-950">{fixture.playerOne} vs {fixture.playerTwo}</h2>
                           <p className="mt-1 text-sm text-slate-600">Week {fixture.match.round_no ?? "—"} · Match {fixture.match.match_no ?? "—"} · Week beginning {displayDate(fixture.match.scheduled_for)}</p>
-                          <p className={`mt-2 text-sm font-semibold ${fixture.overdue ? "text-rose-800" : "text-slate-700"}`}>Final playing deadline: {displayDeadline(fixture.deadline)}</p>
+                          {fixture.playCutoff < fixture.deadline ? <p className="mt-2 text-sm font-semibold text-slate-700">Finish playing by: {displayDeadline(fixture.playCutoff)}</p> : null}
+                          <p className={`mt-1 text-sm font-semibold ${fixture.overdue ? "text-rose-800" : "text-slate-700"}`}>Submit a result or reschedule request by: {displayDeadline(fixture.deadline)}</p>
                           <p className="mt-1 text-sm font-semibold text-slate-700">Default outcome: void with no points to either player after {displayDeadline(fixture.awardAt)}, unless a result or valid reschedule is recorded.</p>
                           {fixture.deadlineException ? <p className="mt-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-950"><strong>Exceptional deadline granted:</strong> {fixture.deadlineException.reason} This fixture remains open until {displayDeadline(fixture.deadline)}.</p> : null}
                           {fixture.graceApplied ? <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-950">One-off grace period: this fixture remains playable until Sunday 22 November at 10:30pm. Normal enforcement begins Monday 23 November.</p> : null}
@@ -609,7 +613,8 @@ export default function OutstandingFixturesPage() {
                           {contacts ? <div className="mt-3 grid gap-2 sm:grid-cols-2">{contacts.map((contact) => {
                             const number = contact.phone ? whatsappNumber(contact.phone) : "";
                             const opponent = contact.playerId === fixture.match.player1_id ? fixture.playerTwo : fixture.playerOne;
-                            const reminderText = `Hi ${contact.name.split(/\s+/)[0]}, just a reminder about your ${fixture.competition.name} fixture against ${opponent}. ${workflowLabel}. The final playing deadline is ${displayDeadline(fixture.deadline)}. If no result or valid reschedule is recorded, it will be voided with no points to either player after ${displayDeadline(fixture.awardAt)}. Please arrange the match and update Rack & Frame. ${appOrigin}/my-fixtures`;
+                            const playText = fixture.playCutoff < fixture.deadline ? ` Finish playing by ${displayDeadline(fixture.playCutoff)}.` : "";
+                            const reminderText = `Hi ${contact.name.split(/\s+/)[0]}, just a reminder about your ${fixture.competition.name} fixture against ${opponent}. ${workflowLabel}.${playText} Submit a result or reschedule request by ${displayDeadline(fixture.deadline)}. If it remains unresolved after ${displayDeadline(fixture.awardAt)}, it can be voided with no points to either player. ${appOrigin}/my-fixtures`;
                             return <div key={contact.playerId} className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="font-bold text-slate-900">{contact.name}</p>{number ? <a href={`https://wa.me/${number}?text=${encodeURIComponent(reminderText)}`} target="_blank" rel="noreferrer" className="mt-2 inline-flex rounded-lg bg-[#25D366] px-3 py-2 text-sm font-bold text-white">Open WhatsApp</a> : <p className="mt-2 text-xs text-slate-500">No mobile number recorded.</p>}</div>;
                           })}</div> : null}
                         </div>

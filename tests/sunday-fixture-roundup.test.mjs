@@ -7,12 +7,12 @@ const load = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(load("../src/lib/sunday-fixture-roundup.ts"), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-const { sundayFixtureStatus: classify, sundayRescheduleInstructions } = await import(`data:text/javascript,${encodeURIComponent(outputText)}`);
+const { sundayFixtureStatus: classify, sundayRescheduleWeeks } = await import(`data:text/javascript,${encodeURIComponent(outputText)}`);
 const today = "2026-12-20";
-const todayDeadline = new Date(`${today}T18:00:00Z`);
-const nextDeadline = new Date("2026-12-27T18:00:00Z");
+const todayDeadline = new Date(`${today}T22:30:00Z`);
+const nextDeadline = new Date("2026-12-27T22:30:00Z");
 const base = {
-  today, now: new Date(`${today}T08:15:00Z`), opensOn: "2026-12-07",
+  today, now: new Date(`${today}T08:15:00Z`), originalWeek: "2026-12-07", approvedWeek: null,
   normalDeadline: nextDeadline, finalDeadline: nextDeadline, finalDate: "2026-12-27",
   pendingResult: false, pendingReschedule: false, rescheduleWeeks: ["2026-12-21"],
 };
@@ -20,7 +20,7 @@ const status = (input = {}) => classify({ ...base, ...input });
 
 test("playable fixtures can be rescheduled when the original window has an available week", () => {
   assert.equal(status(), "reschedule");
-  assert.equal(status({ opensOn: "2026-12-21" }), null);
+  assert.equal(status({ originalWeek: "2026-12-21" }), null);
   assert.equal(status({ rescheduleWeeks: [] }), "play");
 });
 
@@ -38,18 +38,15 @@ test("pending scores and reschedules remain in review even after the deadline", 
   assert.equal(status({ ...expired, pendingReschedule: true }), "review");
 });
 
-test("an early week expiring on send day has its own label and actual London cut-off", () => {
-  const options = [
-    { week: "2026-12-14", closesAt: todayDeadline, earlier: true },
-    { week: "2026-12-28", closesAt: new Date("2027-01-03T18:00:00Z"), earlier: false },
-  ];
-  const text = sundayRescheduleInstructions(options, base.now);
-  assert.match(text, /Play early today only — cut-off 6:00pm UK time \(week beginning Mon,? 14 Dec\)/);
-  assert.match(text, /remaining weeks for an exceptional reason: Mon,? 28 Dec\./);
-  assert.doesNotMatch(sundayRescheduleInstructions(options, todayDeadline), /today only|14 Dec/);
-  assert.match(sundayRescheduleInstructions([
-    { week: "2027-06-07", closesAt: new Date("2027-06-13T17:00:00Z"), earlier: true },
-  ], new Date("2027-06-13T08:15:00Z")), /cut-off 6:00pm UK time/);
+test("the roundup never promotes early play, even if the app offers an earlier week", () => {
+  assert.equal(status({ originalWeek: "2026-12-21", rescheduleWeeks: ["2026-12-14"] }), null);
+  assert.equal(status({ originalWeek: "2026-12-21", pendingReschedule: true }), null);
+  assert.equal(status({ originalWeek: "2026-12-21", approvedWeek: "2026-12-14" }), "reschedule");
+  assert.deepEqual(sundayRescheduleWeeks(["2026-12-14", "2026-12-28", "2027-01-04"], "2026-12-21"), ["2026-12-28", "2027-01-04"]);
+});
+
+test("the fixture is due today, not overdue, between the play cut-off and the app deadline", () => {
+  assert.equal(status({ now: new Date(`${today}T19:00:00Z`), finalDeadline: todayDeadline, normalDeadline: todayDeadline, finalDate: today }), "due_today");
 });
 
 test("the roundup and individual reminders share a Sunday-morning start but run separately", () => {

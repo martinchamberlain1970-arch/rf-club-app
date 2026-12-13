@@ -11,8 +11,8 @@ import { logAudit } from "@/lib/audit";
 import { calculateSnookerHandicapStarts, MAX_SNOOKER_START } from "@/lib/snooker-handicap";
 import {
   getLeagueFixtureDeadline,
-  getLeagueFixtureDeadlineTime,
   getLeagueFixtureEffectiveFinalDeadline,
+  getLeagueFixturePlayingCutoff,
 } from "@/lib/league-deadline";
 import ConfirmModal from "@/components/ConfirmModal";
 import InfoModal from "@/components/InfoModal";
@@ -190,6 +190,7 @@ const RESCHEDULE_REASONS = [
 ] as const;
 
 const rescheduleWeekLabel = (week: string) => new Date(`${week}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" });
+const fixtureCutoffLabel = (value: Date) => value.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
 
 const REJECTION_REASONS = [
   "Incorrect final score",
@@ -453,6 +454,8 @@ export default function MatchPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [deadlineCase, setDeadlineCase] = useState<FixtureDeadlineCase | null>(null);
   const [deadlinePolicy, setDeadlinePolicy] = useState<FixtureDeadlinePolicy | null>(null);
+  const finalSubmissionDeadline = deadlinePolicy?.finalDeadline ? new Date(deadlinePolicy.finalDeadline) : null;
+  const finalPlayingCutoff = finalSubmissionDeadline ? getLeagueFixturePlayingCutoff(finalSubmissionDeadline, competition?.name) : null;
   const [playingWindowException, setPlayingWindowException] = useState<PlayingWindowException | null>(null);
   const [fixtureDeadlineException, setFixtureDeadlineException] = useState<FixtureDeadlineException | null>(null);
 
@@ -2660,7 +2663,7 @@ export default function MatchPage() {
                 </p>
                 {isFixedRackLeague ? (
                   <p className="mt-2 rounded-lg border border-lime-200 bg-lime-50 px-3 py-2 text-sm text-lime-950">
-                    Fixture window: Monday 1:00pm to Sunday {getLeagueFixtureDeadline(match.scheduled_for, competition.name)?.toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" }) ?? getLeagueFixtureDeadlineTime(competition.name)}. A genuine no-show or arrival more than 15 minutes late can be awarded {match.best_of}-0 by the organiser. If neither player made sufficient effort, void the fixture for no points.
+                    Fixture weeks start on Monday at 1pm. See the playing and submission cut-offs below. A genuine no-show or arrival more than 15 minutes late can be awarded {match.best_of}-0 by the organiser. If neither player made sufficient effort, void the fixture for no points.
                   </p>
                 ) : null}
                 {fixtureContacts.length ? (
@@ -3129,7 +3132,7 @@ export default function MatchPage() {
                     <h3 className="mt-1 text-xl font-semibold text-slate-900">Four-week playing window</h3>
                   </div>
                   <p className="text-sm text-slate-700">
-                    This fixture may be played in the week before it is due, its due week, or either of the following two weeks. Both players should arrange the game and ensure the result or an approved reschedule is recorded.
+                    Plan to play in the scheduled week. If there’s an exceptional reason to move the fixture, you can request a different week within the original four-week window.
                   </p>
                   {playingWindowException ? (
                     <div className="rounded-xl border border-cyan-300 bg-cyan-50 px-3 py-2 text-sm text-cyan-950">
@@ -3143,10 +3146,12 @@ export default function MatchPage() {
                       <p className="mt-1">{fixtureDeadlineException.reason} Result entry and reminders remain active until the revised deadline.</p>
                     </div>
                   ) : null}
-                  {deadlinePolicy?.finalDeadline ? (
-                    <p className="rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm text-slate-800">
-                      Playing window closes <strong>{new Date(deadlinePolicy.finalDeadline).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" })}</strong>. If no result or valid reschedule is recorded by then, the fixture is voided and neither player receives points.
-                    </p>
+                  {finalSubmissionDeadline ? (
+                    <div className="space-y-1 rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm text-slate-800">
+                      {finalPlayingCutoff && finalPlayingCutoff < finalSubmissionDeadline ? <p>Finish playing by <strong>{fixtureCutoffLabel(finalPlayingCutoff)} UK time</strong>.</p> : null}
+                      <p>Submit the result or a permitted reschedule request by <strong>{fixtureCutoffLabel(finalSubmissionDeadline)} UK time</strong>.</p>
+                      <p>If the fixture remains unresolved after the submission deadline, it can be voided with no points.</p>
+                    </div>
                   ) : null}
                   {deadlineCase?.status === "pending_evidence" ? (
                     <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950">

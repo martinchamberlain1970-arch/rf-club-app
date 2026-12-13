@@ -18,7 +18,8 @@ export default function FixturePlayingDates({ dates }: { dates: FixturePlayingDa
           <dd className="font-semibold">{formatDate(week.from)} – {formatDate(week.to)}</dd>
         </div>)}
       </dl>
-      <p className="mt-2">Final deadline: <strong>{formatDeadline(dates.closesAt)} UK time</strong></p>
+      {dates.playClosesAt && dates.playClosesAt !== dates.closesAt ? <p className="mt-2">Finish playing by: <strong>{formatDeadline(dates.playClosesAt)} UK time</strong></p> : null}
+      <p className="mt-1">Submit result or reschedule request by: <strong>{formatDeadline(dates.closesAt)} UK time</strong></p>
     </div>
   );
 }

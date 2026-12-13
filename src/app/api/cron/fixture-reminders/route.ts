@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { sendPushToUserIds } from "@/lib/push-server";
 import { fixtureEmailUrl, myFixturesUrl } from "@/lib/fixture-email-links";
@@ -97,16 +97,18 @@ async function sendFixtureReminder(
     return [playerId, player?.full_name?.trim() || player?.display_name || "Player"];
   }));
   const lastChance = phase === "sunday_last_chance";
+  const playCutoff = getLeagueFixturePlayingCutoff(finalDeadline, competitionName);
+  const deadlineText = `Finish playing by ${formatDeadline(playCutoff)}. Submit the result or an eligible reschedule request by ${formatDeadline(finalDeadline)}. All times are UK time.`;
   const timingText = lastChance
-    ? `Today is your last day to play this fixture. The playing window closes ${formatDeadline(finalDeadline)} (UK time).`
+    ? `Today is your last day for this fixture. ${deadlineText}`
     : phase === "overdue"
     ? `The original fixture week, which ended ${formatDeadline(originalDeadline)}, has passed, but the fixture remains inside its permitted four-week playing window.`
-    : `This is the final week for this fixture. The playing window closes ${formatDeadline(finalDeadline)}.`;
+    : `This is the final week for this fixture. ${deadlineText}`;
   const actionText = lastChance
-    ? "Please play today and submit the result. If you can’t play, request a reschedule in the Club app today if a permitted date is available, or contact the organiser about an exception. A request is not an approved reschedule. Without a result or valid reschedule, the fixture can be voided with no points to either player."
+    ? "If you can’t play by the playing cut-off, contact the organiser about an exception or request a reschedule in the app if it offers a permitted date. A request is not approval. If the fixture remains unresolved after the submission deadline, it can be voided with no points."
     : phase === "final"
-    ? "Please arrange and play the fixture now, or ensure an agreed reschedule is correctly requested in Rack & Frame. If no result or valid reschedule is recorded by the final playing deadline, the fixture will be voided and neither player will receive points."
-    : `Please arrange the fixture and record the result in Rack & Frame. If you need to move it, submit a reschedule request in the app. The final playing deadline is ${formatDeadline(finalDeadline)}.`;
+    ? "Please arrange the fixture or request a permitted reschedule in Rack & Frame. After the submission deadline an unresolved fixture can be voided with no points."
+    : deadlineText;
 
   let sent = 0;
   let failed = 0;

@@ -119,13 +119,13 @@ export async function voidDeadlineFixture(client: SupabaseClient, matchId: strin
     const recipientName = names.get(playerId) || "Player";
     const firstName = recipientName.split(/\s+/)[0] || "Player";
     const deadlineText = finalDeadline ? formatDeadline(finalDeadline) : "the published final deadline";
-    const outcome = `${playerOneName} vs ${playerTwoName} has been voided because no result was recorded by the final playing deadline and there was no pending reschedule left to review. Neither player receives points.`;
+    const outcome = `${playerOneName} vs ${playerTwoName} has been voided because no result was recorded by the final submission deadline and there was no pending reschedule left to review. Neither player receives points.`;
     const backStory = [
       `The fixture was originally due in the week beginning ${originalWeek}.`,
       ...rescheduleTextLines,
       ...(exceptionResult.data ? [`An exceptional extension was recorded until ${formatDate(exceptionResult.data.extended_until)}: ${exceptionResult.data.reason}.`] : []),
       ...(graceApplied ? ["The fixture also received the one-off grace period introduced for older outstanding fixtures."] : []),
-      `The final playing deadline was ${deadlineText}.`,
+      `The final submission deadline was ${deadlineText}.`,
       "The deadline and consequence were published in the app, with fixture reminders and group communications issued before enforcement.",
     ];
     const subject = `Fixture voided: ${playerOneName} vs ${playerTwoName}`;
@@ -134,7 +134,7 @@ export async function voidDeadlineFixture(client: SupabaseClient, matchId: strin
       eyebrow: "Fixture deadline outcome",
       title: "The fixture has been voided",
       intro: `Hi ${firstName}, ${outcome}`,
-      bodyHtml: `<div style="padding:16px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0"><div style="font-size:14px;color:#64748b">Competition</div><div style="margin-top:4px;font-weight:800;color:#0f172a">${escapeEmailHtml(competition.name)}</div><div style="margin-top:14px;font-size:14px;color:#64748b">Confirmed outcome</div><div style="margin-top:4px;font-weight:800;color:#0f172a">Void — no points awarded to either player</div></div><div style="margin-top:18px"><div style="font-size:15px;font-weight:800;color:#0f172a">Why this fixture was voided</div><p style="margin:8px 0 0;color:#334155">Originally due in the week beginning <strong>${escapeEmailHtml(originalWeek)}</strong>. The final playing deadline was <strong>${escapeEmailHtml(deadlineText)}</strong>.</p><ul style="margin:12px 0 0;padding-left:20px;color:#334155">${rescheduleHtml}</ul>${exceptionResult.data ? `<p style="margin:12px 0 0;color:#334155"><strong>Exceptional extension:</strong> until ${escapeEmailHtml(formatDate(exceptionResult.data.extended_until))}. ${escapeEmailHtml(exceptionResult.data.reason)}</p>` : ""}${graceApplied ? '<p style="margin:12px 0 0;color:#334155">This fixture also received the one-off grace period for older outstanding fixtures.</p>' : ""}<p style="margin:12px 0 0;color:#334155">The deadline and consequence were published in the app, with fixture reminders and group communications issued before enforcement.</p></div>`,
+      bodyHtml: `<div style="padding:16px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0"><div style="font-size:14px;color:#64748b">Competition</div><div style="margin-top:4px;font-weight:800;color:#0f172a">${escapeEmailHtml(competition.name)}</div><div style="margin-top:14px;font-size:14px;color:#64748b">Confirmed outcome</div><div style="margin-top:4px;font-weight:800;color:#0f172a">Void — no points awarded to either player</div></div><div style="margin-top:18px"><div style="font-size:15px;font-weight:800;color:#0f172a">Why this fixture was voided</div><p style="margin:8px 0 0;color:#334155">Originally due in the week beginning <strong>${escapeEmailHtml(originalWeek)}</strong>. The final submission deadline was <strong>${escapeEmailHtml(deadlineText)}</strong>.</p><ul style="margin:12px 0 0;padding-left:20px;color:#334155">${rescheduleHtml}</ul>${exceptionResult.data ? `<p style="margin:12px 0 0;color:#334155"><strong>Exceptional extension:</strong> until ${escapeEmailHtml(formatDate(exceptionResult.data.extended_until))}. ${escapeEmailHtml(exceptionResult.data.reason)}</p>` : ""}${graceApplied ? '<p style="margin:12px 0 0;color:#334155">This fixture also received the one-off grace period for older outstanding fixtures.</p>' : ""}<p style="margin:12px 0 0;color:#334155">The deadline and consequence were published in the app, with fixture reminders and group communications issued before enforcement.</p></div>`,
       primaryButton: { label: "View my fixtures", url: `${siteUrl}/my-fixtures` },
       footerNote: "This outcome notification is sent automatically from Rack & Frame Information. Replies are not monitored.",
     });

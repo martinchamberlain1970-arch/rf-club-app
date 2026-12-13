@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixturePlayingCutoff } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
-import { sundayFixtureStatus, sundayRescheduleInstructions, type SundayFixtureStatus, type SundayRescheduleOption } from "@/lib/sunday-fixture-roundup";
+import { sundayFixtureStatus, sundayRescheduleWeeks, type SundayFixtureStatus } from "@/lib/sunday-fixture-roundup";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -29,6 +29,7 @@ type DigestItem = {
   opponentName: string;
   weekBeginning: string;
   finalDeadline: Date;
+  playCutoff: Date;
   fixtureUrl: string;
   status: "scheduled" | "outstanding" | "deadline_passed" | "result_review" | "reschedule_review";
   sunday?: { status: SundayFixtureStatus; detail: string };
@@ -55,12 +56,17 @@ function displayWeek(value: string) {
 }
 
 function displayDeadline(value: Date) {
-  return value.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  return value.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+function deadlineLines(item: DigestItem) {
+  const submission = `Final deadline to submit a result or reschedule request: ${displayDeadline(item.finalDeadline)}`;
+  return item.playCutoff < item.finalDeadline ? [`Finish playing by: ${displayDeadline(item.playCutoff)}`, submission] : [submission];
 }
 
 const sundayGroups = [
   ["due_today", "Due today — at risk of being voided"],
-  ["expired", "Playing window closed — organiser decision needed"],
+  ["expired", "Submission deadline passed — organiser decision needed"],
   ["exception", "Outside the usual window — exception already agreed"],
   ["reschedule", "Still in the playing window — reschedule can be requested"],
   ["play", "Still to play — no standard reschedule available"],
@@ -69,7 +75,7 @@ const sundayGroups = [
 
 function sundayDetail(status: SundayFixtureStatus, options: {
   pendingResult: boolean; pendingReschedule: boolean; approvedReschedule: boolean;
-  exceptionalDeadline: boolean; normalDeadline: Date; rescheduleOptions: SundayRescheduleOption[]; now: Date;
+  exceptionalDeadline: boolean; normalDeadline: Date; rescheduleWeeks: string[];
 }) {
   const approved = options.approvedReschedule ? " An approved move is already recorded; contact the organiser if it needs changing again." : "";
   const normal = options.exceptionalDeadline ? ` The usual deadline was ${displayDeadline(options.normalDeadline)}; the deadline shown above includes an approved exception.` : "";
@@ -77,10 +83,10 @@ function sundayDetail(status: SundayFixtureStatus, options: {
     ? "Your fixture has a result awaiting review. No need to submit it again."
     : "A reschedule request is awaiting approval. The proposed date is not confirmed; don’t submit another request.") + normal;
   if (status === "expired") return "The final deadline has passed. This fixture is at risk of being voided with no points to either player unless the organiser records a valid result or agrees an exception. Contact the organiser; a standard reschedule is no longer available." + normal;
-  if (status === "due_today") return "Play and submit the result today. Without a result or an approved exception, the fixture can be voided with no points to either player. No later week remains within the standard window." + normal;
-  if (status === "exception") return "The standard playing window has closed, but the organiser has granted extra time. Play by the updated deadline above; contact the organiser if you still can’t play." + normal;
-  if (status === "reschedule") return sundayRescheduleInstructions(options.rescheduleOptions, options.now);
-  return "Arrange to play and submit the result by the deadline above." + (approved || " Contact the organiser if you need an exception.") + normal;
+  if (status === "due_today") return "If you’ve played, submit the result today. No later week remains within the standard window. If you can’t play by the cut-off, contact the organiser about an exception. The fixture can be voided with no points to either player if it remains unresolved." + normal;
+  if (status === "exception") return "The organiser has granted extra time. Follow the updated dates above, or contact the organiser if you still can’t play." + normal;
+  if (status === "reschedule") return `If you need to move the fixture for an exceptional reason, you can request the week beginning ${options.rescheduleWeeks.map(displayWeek).join(" or ")}. A move is not confirmed until approved.`;
+  return "Arrange to play and submit the result by the times shown above." + (approved || " Contact the organiser if you need an exception.") + normal;
 }
 
 function itemStatus(item: DigestItem) {
@@ -97,7 +103,7 @@ function itemHtml(item: DigestItem) {
     <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${overdue ? "#b91c1c" : "#0369a1"}">${escapeEmailHtml(item.competitionName)}</div>
     <div style="margin-top:5px;font-size:17px;font-weight:700;color:#0f172a">vs ${escapeEmailHtml(item.opponentName)}</div>
     <div style="margin-top:6px;font-size:14px;color:#475569">Week beginning ${escapeEmailHtml(displayWeek(item.weekBeginning))}</div>
-    <div style="margin-top:6px;font-size:13px;color:${overdue ? "#991b1b" : "#475569"}">Final playing deadline: <strong>${escapeEmailHtml(displayDeadline(item.finalDeadline))}</strong></div>
+    ${deadlineLines(item).map((line) => `<div style="margin-top:6px;font-size:13px;color:${overdue ? "#991b1b" : "#475569"}"><strong>${escapeEmailHtml(line)}</strong></div>`).join("")}
     <div style="margin-top:6px;font-size:13px;color:${overdue ? "#991b1b" : "#475569"}">${escapeEmailHtml(itemStatus(item))}</div>
     <div style="margin-top:9px"><a href="${escapeEmailHtml(item.fixtureUrl)}" style="font-size:13px;font-weight:700;color:#047857">Open fixture</a></div>
   </div>`;
@@ -228,15 +234,14 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       const pendingReschedule = pendingReschedules.has(match.id);
       const approvedReschedule = latestApprovedRescheduleByMatch.has(match.id);
       const normalDeadline = sunday ? getLeagueFixtureFinalDeadline(deadlineScheduledFor, competitionName) : null;
-      const rescheduleOptions = sunday && normalDeadline && linkedUser ? getAvailableFixtureRescheduleWeeks(
+      const rescheduleWeeks = sunday && normalDeadline && linkedUser ? sundayRescheduleWeeks(getAvailableFixtureRescheduleWeeks(
         deadlineScheduledFor, latestApprovedRescheduleByMatch.get(match.id)?.requested_scheduled_for, competitionName, now,
-      ).flatMap((week) => {
-        const closesAt = getLeagueFixtureDeadline(week, competitionName);
-        return closesAt ? [{ week, closesAt, earlier: week < deadlineScheduledFor.slice(0, 10) }] : [];
-      }) : [];
+      ), deadlineScheduledFor) : [];
       const sundayStatus = normalDeadline ? sundayFixtureStatus({
-        now, today, opensOn: addDays(deadlineScheduledFor.slice(0, 10), -7), normalDeadline, finalDeadline, finalDate: londonDateIso(finalDeadline),
-        pendingResult, pendingReschedule, rescheduleWeeks: rescheduleOptions.map(({ week }) => week),
+        now, today, originalWeek: deadlineScheduledFor.slice(0, 10),
+        approvedWeek: latestApprovedRescheduleByMatch.get(match.id)?.requested_scheduled_for.slice(0, 10) ?? null,
+        normalDeadline, finalDeadline, finalDate: londonDateIso(finalDeadline),
+        pendingResult, pendingReschedule, rescheduleWeeks,
       }) : null;
       if (sunday && !sundayStatus) continue;
       const status = fixtureDigestStatus({
@@ -251,10 +256,11 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
         opponentName: names.get(match.player1_id === playerId ? match.player2_id : match.player1_id) || "Opponent",
         weekBeginning: displayScheduledFor,
         finalDeadline,
+        playCutoff: getLeagueFixturePlayingCutoff(finalDeadline, competitionName),
         fixtureUrl: fixtureEmailUrl(match.id, Boolean(linkedUser), entry?.fixture_access_token),
         status,
         ...(sundayStatus && normalDeadline ? { sunday: { status: sundayStatus, detail: sundayDetail(sundayStatus, {
-          pendingResult, pendingReschedule, approvedReschedule, exceptionalDeadline: finalDeadline > normalDeadline, normalDeadline, rescheduleOptions, now,
+          pendingResult, pendingReschedule, approvedReschedule, exceptionalDeadline: finalDeadline > normalDeadline, normalDeadline, rescheduleWeeks,
         }) } } : {}),
       };
       if (status === "result_review" || status === "reschedule_review") awaitingReview.push(item);
@@ -291,7 +297,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       `${intro} All times are UK time.`,
       "",
       ...groups.flatMap(({ heading, items }) => [heading, ...items.flatMap((item) => [
-        `${item.competitionName} — vs ${item.opponentName} — week beginning ${displayWeek(item.weekBeginning)} — final playing deadline ${displayDeadline(item.finalDeadline)}. ${itemStatus(item)}`, item.fixtureUrl,
+        `${item.competitionName} — vs ${item.opponentName} — week beginning ${displayWeek(item.weekBeginning)}`, ...deadlineLines(item), itemStatus(item), item.fixtureUrl,
       ]), ""]),
       ...(groups.length ? [] : [clearMessage]),
       "",
