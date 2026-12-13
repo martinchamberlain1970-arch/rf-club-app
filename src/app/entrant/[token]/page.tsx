@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
+import WalkoverRequestForm from "@/components/WalkoverRequestForm";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 type Fixture = {
   id: string;
@@ -195,6 +197,7 @@ export default function EntrantFixturesPage() {
                   Score discrepancy: you submitted {fixture.submission?.entrantScore}–{fixture.submission?.opponentScore}; your opponent submitted {fixture.opponentSubmission?.entrantScore}–{fixture.opponentSubmission?.opponentScore}. The organiser will review this dispute.
                 </p>
               ) : null}
+              {canSubmit && isLegionMastersLeague(data.competition.name) ? <div className="mt-4"><WalkoverRequestForm matchId={fixture.id} entrantToken={token} /></div> : null}
               {canSubmit ? (
                 <div className="mt-4 rounded-xl border border-lime-200 bg-lime-50 p-4">
                   <p className="text-sm font-semibold text-slate-900">{scoreHeading}</p>

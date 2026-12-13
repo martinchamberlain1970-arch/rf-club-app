@@ -73,6 +73,9 @@ export async function voidDeadlineFixture(client: SupabaseClient, matchId: strin
     }).join("")
     : "<li>No reschedule request was recorded in Rack & Frame for this fixture.</li>";
 
+  const requests = await client.from("masters_walkover_requests").select("id").eq("match_id", match.id).eq("status", "pending").limit(1);
+  if (requests.error) throw new Error(requests.error.message);
+  if (requests.data?.length) throw new Error("Review or decline the pending walkover request before voiding this fixture.");
   const clearFrames = await client.from("frames").delete().eq("match_id", match.id);
   if (clearFrames.error) throw new Error(clearFrames.error.message);
   const rejectSubmissions = await client.from("result_submissions").update({

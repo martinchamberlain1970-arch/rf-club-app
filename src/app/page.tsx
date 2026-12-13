@@ -65,6 +65,7 @@ const managerQueues = [
   { key: "deadlines", href: "/outstanding-fixtures?status=decision_due", title: "Fixture decisions", tone: "rose", detail: "Final deadline passed. Review the fixture before deciding whether to void it." },
   { key: "results", href: "/results", title: "Results to review", tone: "emerald", detail: "Submitted scores awaiting approval or correction." },
   { key: "reschedules", href: "/reschedules", title: "Reschedule requests", tone: "violet", detail: "Requests waiting for you to approve or decline a new playing week." },
+  { key: "walkovers", href: "/walkover-requests", title: "Walkovers awaiting review", tone: "amber", detail: "Concessions and walkover claims sent in by players." },
   { key: "bookings", href: "/table-bookings?view=manage#booking-requests", title: "Table booking requests", tone: "teal", detail: "Upcoming bookings that still need approval." },
   { key: "accounts", href: "/players", title: "Account & profile requests", tone: "amber", detail: "Pending account access, player profile and venue requests." },
 ] as const;
@@ -357,6 +358,14 @@ export default function HomePage() {
     };
     void capture("results", () => pendingCount("result_submissions"));
     void capture("reschedules", () => pendingCount("league_reschedule_requests"));
+    void capture("walkovers", async () => {
+      const token = (await client.auth.getSession()).data.session?.access_token;
+      if (!token) return null;
+      const response = await fetch("/api/admin/masters-walkover?count=1", { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, cache: "no-store" });
+      if (!response.ok) return null;
+      const { count } = await response.json();
+      return typeof count === "number" ? count : null;
+    });
     void capture("accounts", async () => {
       const counts = await Promise.all([
         "player_claim_requests", "player_update_requests", "premium_requests", "admin_requests",

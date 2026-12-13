@@ -65,6 +65,7 @@ type OutstandingFixture = {
   reschedule: RescheduleRow | null;
   overdue: boolean;
   decisionDue: boolean;
+  pendingWalkover: boolean;
   graceApplied: boolean;
   deadlineException: DeadlineExceptionRow | null;
   playingWeek: string;
@@ -113,6 +114,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
   const admin = useAdminStatus();
   const canManage = admin.isAdmin || admin.isSuper;
   const [competitions, setCompetitions] = useState<CompetitionRow[]>([]);
+  const [walkoverMatchIds, setWalkoverMatchIds] = useState<Set<string>>(new Set());
   const [matches, setMatches] = useState<MatchRow[]>([]);
   const [players, setPlayers] = useState<PlayerRow[]>([]);
   const [reschedules, setReschedules] = useState<RescheduleRow[]>([]);
@@ -171,16 +173,17 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
         return;
       }
       setLoading(true);
-      const [competitionRes, matchRes, playerRes, rescheduleRes, submissionRes, exceptionRes] = await Promise.all([
+      const [competitionRes, matchRes, playerRes, rescheduleRes, submissionRes, exceptionRes, walkoverRes] = await Promise.all([
         client.from("competitions").select("id,name,sport_type,competition_format,is_archived,is_completed,league_schedule_mode").eq("competition_format", "league").eq("is_archived", false).eq("is_completed", false).neq("league_schedule_mode", "one_day"),
         client.from("matches").select("id,competition_id,player1_id,player2_id,scheduled_for,status,round_no,match_no").eq("is_archived", false).in("status", ["pending", "in_progress"]),
         client.from("players").select("id,display_name,full_name").eq("is_archived", false),
         client.from("league_reschedule_requests").select("id,match_id,competition_id,requester_player_id,original_scheduled_for,requested_scheduled_for,status,note,reviewed_at,created_at").order("created_at", { ascending: true }),
         client.from("result_submissions").select("match_id").in("status", ["pending", "approved"]),
         client.from("league_fixture_deadline_exceptions").select("match_id,extended_until,reason,is_active").eq("is_active", true),
+        client.from("masters_walkover_requests").select("match_id").eq("status", "pending"),
       ]);
       if (cancelled) return;
-      const firstError = competitionRes.error || matchRes.error || playerRes.error || rescheduleRes.error || submissionRes.error || exceptionRes.error;
+      const firstError = competitionRes.error || matchRes.error || playerRes.error || rescheduleRes.error || submissionRes.error || exceptionRes.error || walkoverRes.error;
       if (firstError) {
         setError(firstError.message || "Outstanding fixtures could not be loaded.");
       } else {
@@ -190,6 +193,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
         setReschedules((rescheduleRes.data ?? []) as RescheduleRow[]);
         setSubmittedMatchIds(new Set((submissionRes.data ?? []).map((row) => String(row.match_id))));
         setDeadlineExceptions((exceptionRes.data ?? []) as DeadlineExceptionRow[]);
+        setWalkoverMatchIds(new Set((walkoverRes.data ?? []).map((row) => String(row.match_id))));
         setError(null);
       }
       setLoading(false);
@@ -260,7 +264,8 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
         awardAt,
         reschedule,
         overdue,
-        decisionDue: awardAt.getTime() < now.getTime() && reschedule?.status !== "pending",
+        decisionDue: awardAt.getTime() < now.getTime() && reschedule?.status !== "pending" && !walkoverMatchIds.has(match.id),
+        pendingWalkover: walkoverMatchIds.has(match.id),
         graceApplied: hasLeagueFixtureTransitionGrace(deadlineScheduledFor, competition.name),
         deadlineException: deadlineExceptionRowByMatch.get(match.id) ?? null,
         playingWeek: approvedPlayingWeek || deadlineScheduledFor,
@@ -268,7 +273,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
         needsFollowUp: originalDeadline < now || Boolean(reschedule),
       }];
     }).sort((a, b) => a.deadline.getTime() - b.deadline.getTime() || a.competition.name.localeCompare(b.competition.name));
-  }, [afterNext, approvedPlayingWeekByMatch, competitionById, currentWeek, deadlineAnchorByMatch, deadlineExceptionByMatch, deadlineExceptionRowByMatch, latestRescheduleByMatch, matches, nextWeek, playerNameById, submittedMatchIds]);
+  }, [afterNext, approvedPlayingWeekByMatch, competitionById, currentWeek, deadlineAnchorByMatch, deadlineExceptionByMatch, deadlineExceptionRowByMatch, latestRescheduleByMatch, matches, nextWeek, playerNameById, submittedMatchIds, walkoverMatchIds]);
 
   const outstanding = fixtures.filter((fixture) => fixture.needsFollowUp);
   const competitionFixtures = fixtures.filter((fixture) => competitionFilter === "all" || fixture.competition.id === competitionFilter);
@@ -567,7 +572,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                     const pendingReschedule = fixture.reschedule?.status === "pending";
                     const lastChance = isLegionMastersLeague(fixture.competition.name) && isSundayLastChance(new Date(), fixture.deadline);
                     const approvedReschedule = fixture.reschedule?.status === "approved";
-                    const workflowLabel = decisionDue
+                    const workflowLabel = fixture.pendingWalkover ? "Walkover awaiting review" : decisionDue
                       ? "Deadline passed · ready to void"
                       : pendingReschedule
                       ? "Reschedule requested · awaiting approval"
@@ -595,6 +600,7 @@ function OutstandingFixtures({ initialStatus }: { initialStatus: "all" | "decisi
                           </div>
                           <p className="mt-2 text-xs font-bold uppercase tracking-[0.14em] text-teal-700">{fixture.competition.name}</p>
                           <h2 className="mt-1 text-xl font-black text-slate-950">{fixture.playerOne} vs {fixture.playerTwo}</h2>
+                          {fixture.pendingWalkover && admin.isSuper ? <Link href="/walkover-requests" className="text-sm font-bold text-amber-900 underline">Open walkover queue</Link> : null}
                           <p className="mt-1 text-sm text-slate-600">Week {fixture.match.round_no ?? "—"} · Match {fixture.match.match_no ?? "—"} · Playing week beginning {displayDate(fixture.playingWeek)}</p>
                           {fixture.playCutoff < fixture.deadline ? <p className="mt-2 text-sm font-semibold text-slate-700">Finish playing by: {displayDeadline(fixture.playCutoff)}</p> : null}
                           <p className={`mt-1 text-sm font-semibold ${fixture.overdue ? "text-rose-800" : "text-slate-700"}`}>Submit a result or reschedule request by: {displayDeadline(fixture.deadline)}</p>

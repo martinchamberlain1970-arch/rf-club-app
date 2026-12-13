@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { submitWalkoverRequest } from "@/lib/masters-walkover-requests";
 import { createClient } from "@supabase/supabase-js";
 import { closePendingRescheduleAfterResult } from "@/lib/reschedule-result-guard";
 import { tryAutoApproveMatchingResult } from "@/lib/result-auto-approval";
@@ -144,6 +145,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (!resolved) return NextResponse.json({ error: "This private fixture link is not valid or the entry has not yet been approved." }, { status: 404 });
   const body = await request.json().catch(() => null);
   const matchId = String(body?.matchId ?? "");
+  if (body?.action === "walkover_request") {
+    const { client, entry } = resolved;
+    const match = await client.from("matches").select("id").eq("id", matchId).eq("competition_id", entry.competition_id).maybeSingle();
+    if (match.error || !match.data) return NextResponse.json({ error: "Fixture not found." }, { status: 404 });
+    return submitWalkoverRequest(client, entry.player_id, matchId, body);
+  }
   const entrantScore = Number(body?.entrantScore);
   const opponentScore = Number(body?.opponentScore);
   if (!matchId || !Number.isInteger(entrantScore) || !Number.isInteger(opponentScore) || entrantScore < 0 || opponentScore < 0) {

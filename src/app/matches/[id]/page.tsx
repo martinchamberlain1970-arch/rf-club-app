@@ -22,6 +22,7 @@ import { formatMatchHandicapStart } from "@/lib/match-handicap";
 import { fixtureResultEntryState } from "@/lib/fixture-result-entry";
 import { isLegionMastersLeague } from "@/lib/legion-masters";
 import PlayingExceptionForm from "@/components/PlayingExceptionForm";
+import WalkoverRequestForm from "@/components/WalkoverRequestForm";
 
 type Match = {
   id: string;
@@ -1920,6 +1921,10 @@ export default function MatchPage() {
   };
 
   const voidFixtureAsSuperUser = async () => {
+    if (supabase && match) {
+      const pending = await supabase.from("masters_walkover_requests").select("match_id").eq("match_id", match.id).eq("status", "pending").limit(1);
+      if (pending.error || pending.data?.length) { setMessage("Check Walkovers awaiting review before voiding this fixture."); return; }
+    }
     const client = supabase;
     if (!client || !match || !admin.isSuper || !admin.userId) return;
     setSaving(true);
@@ -3078,6 +3083,7 @@ export default function MatchPage() {
                   ) : null}
                 </>
               ) : null}
+              {isMastersLeagueFixture && viewerCanEditThisMatch && !isByeMatch && !isArchived && !userSubmissionLocked && ["pending", "in_progress"].includes(match.status) ? <WalkoverRequestForm key={match.id} matchId={match.id} /> : null}
               {!admin.loading && !canAdminManageMatch && !isByeMatch && !isArchived ? (
                 <section className={`${cardClass} space-y-3`}>
                   <h3 className="text-xl font-semibold text-slate-900">Fixture access</h3>
