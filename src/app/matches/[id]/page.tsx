@@ -2639,7 +2639,7 @@ export default function MatchPage() {
                   This match is archived. Stats are retained, but the match is hidden from fixtures and live views.
                 </section>
               ) : null}
-              {match.status === "complete" && !confirmEditComplete && !adminReviewOnly ? (
+              {match.status === "complete" && !confirmEditComplete && !adminReviewOnly && !isSavedMastersWalkover ? (
                 <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
                   <p className="text-amber-900">
                     This match is already complete. Are you sure you want to edit it?
@@ -2663,7 +2663,7 @@ export default function MatchPage() {
                 </section>
               ) : null}
 
-              {match.status !== "complete" || confirmEditComplete || adminReviewOnly ? (
+              {match.status !== "complete" || confirmEditComplete || adminReviewOnly || isSavedMastersWalkover ? (
                 <>
               <section className={cardClass}>
                 <p className="text-sm text-slate-600">Round {match.round_no ?? 1} · Match {match.match_no ?? 1}</p>
