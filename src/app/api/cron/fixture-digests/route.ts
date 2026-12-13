@@ -5,7 +5,7 @@ import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, ge
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
-import { sundayFixtureStatus, type SundayFixtureStatus } from "@/lib/sunday-fixture-roundup";
+import { sundayFixtureStatus, sundayRescheduleInstructions, type SundayFixtureStatus, type SundayRescheduleOption } from "@/lib/sunday-fixture-roundup";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -69,10 +69,9 @@ const sundayGroups = [
 
 function sundayDetail(status: SundayFixtureStatus, options: {
   pendingResult: boolean; pendingReschedule: boolean; approvedReschedule: boolean;
-  exceptionalDeadline: boolean; normalDeadline: Date; rescheduleWeeks: string[];
+  exceptionalDeadline: boolean; normalDeadline: Date; rescheduleOptions: SundayRescheduleOption[]; now: Date;
 }) {
   const approved = options.approvedReschedule ? " An approved move is already recorded; contact the organiser if it needs changing again." : "";
-  const allowedWeeks = options.rescheduleWeeks.map(displayWeek).join(", ");
   const normal = options.exceptionalDeadline ? ` The usual deadline was ${displayDeadline(options.normalDeadline)}; the deadline shown above includes an approved exception.` : "";
   if (status === "review") return (options.pendingResult
     ? "Your fixture has a result awaiting review. No need to submit it again."
@@ -80,7 +79,7 @@ function sundayDetail(status: SundayFixtureStatus, options: {
   if (status === "expired") return "The final deadline has passed. This fixture is at risk of being voided with no points to either player unless the organiser records a valid result or agrees an exception. Contact the organiser; a standard reschedule is no longer available." + normal;
   if (status === "due_today") return "Play and submit the result today. Without a result or an approved exception, the fixture can be voided with no points to either player. No later week remains within the standard window." + normal;
   if (status === "exception") return "The standard playing window has closed, but the organiser has granted extra time. Play by the updated deadline above; contact the organiser if you still can’t play." + normal;
-  if (status === "reschedule") return `Play and submit the result, or request one of the remaining weeks for an exceptional reason: ${allowedWeeks}. The move is not confirmed until approved.`;
+  if (status === "reschedule") return sundayRescheduleInstructions(options.rescheduleOptions, options.now);
   return "Arrange to play and submit the result by the deadline above." + (approved || " Contact the organiser if you need an exception.") + normal;
 }
 
@@ -229,13 +228,15 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       const pendingReschedule = pendingReschedules.has(match.id);
       const approvedReschedule = latestApprovedRescheduleByMatch.has(match.id);
       const normalDeadline = sunday ? getLeagueFixtureFinalDeadline(deadlineScheduledFor, competitionName) : null;
-      const rescheduleWeeks = sunday && normalDeadline && linkedUser && !approvedReschedule ? [-7, 7, 14].map((days) => addDays(deadlineScheduledFor.slice(0, 10), days)).filter((week) => {
-        const deadline = getLeagueFixtureDeadline(week, competitionName);
-        return deadline && deadline > now && deadline <= normalDeadline && week !== displayScheduledFor.slice(0, 10);
+      const rescheduleOptions = sunday && normalDeadline && linkedUser && !approvedReschedule ? [-7, 7, 14].flatMap((days) => {
+        const week = addDays(deadlineScheduledFor.slice(0, 10), days);
+        const closesAt = getLeagueFixtureDeadline(week, competitionName);
+        return closesAt && closesAt > now && closesAt <= normalDeadline && week !== displayScheduledFor.slice(0, 10)
+          ? [{ week, closesAt, earlier: days < 0 }] : [];
       }) : [];
       const sundayStatus = normalDeadline ? sundayFixtureStatus({
         now, today, opensOn: addDays(deadlineScheduledFor.slice(0, 10), -7), normalDeadline, finalDeadline, finalDate: londonDateIso(finalDeadline),
-        pendingResult, pendingReschedule, approvedReschedule, rescheduleWeeks,
+        pendingResult, pendingReschedule, approvedReschedule, rescheduleWeeks: rescheduleOptions.map(({ week }) => week),
       }) : null;
       if (sunday && !sundayStatus) continue;
       const status = fixtureDigestStatus({
@@ -253,7 +254,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
         fixtureUrl: fixtureEmailUrl(match.id, Boolean(linkedUser), entry?.fixture_access_token),
         status,
         ...(sundayStatus && normalDeadline ? { sunday: { status: sundayStatus, detail: sundayDetail(sundayStatus, {
-          pendingResult, pendingReschedule, approvedReschedule, exceptionalDeadline: finalDeadline > normalDeadline, normalDeadline, rescheduleWeeks,
+          pendingResult, pendingReschedule, approvedReschedule, exceptionalDeadline: finalDeadline > normalDeadline, normalDeadline, rescheduleOptions, now,
         }) } } : {}),
       };
       if (status === "result_review" || status === "reschedule_review") awaitingReview.push(item);
