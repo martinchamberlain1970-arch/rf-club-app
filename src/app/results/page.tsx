@@ -272,6 +272,7 @@ export default function ResultsQueuePage() {
       <div className="mx-auto max-w-4xl space-y-4">
         <RequireAuth>
           <ScreenHeader title="Results" eyebrow="Results" subtitle="Review submitted scores and track approval status." />
+          {admin.isSuper ? <p className="text-sm text-slate-600">Looking for a fixture move? <Link href="/reschedules" className="font-semibold text-teal-800 underline">Open Reschedule Requests</Link></p> : null}
           <section className={`rounded-3xl border border-slate-200 bg-gradient-to-r ${roleSummary.accent} p-5 shadow-sm`}>
             <div className="space-y-5">
               <div className="space-y-2">

@@ -57,6 +57,7 @@ const navigationGroups: NavigationGroup[] = [
     label: "Club management",
     items: [
       { href: "/outstanding-fixtures", label: "Outstanding fixtures", adminOnly: true },
+      { href: "/reschedules", label: "Reschedule requests", superOnly: true },
       { href: "/players", label: "Players", adminOnly: true },
       { href: "/locations", label: "Locations", superOnly: true },
       { href: "/snooker-handicap-exceptions", label: "Handicap exceptions", superOnly: true },
