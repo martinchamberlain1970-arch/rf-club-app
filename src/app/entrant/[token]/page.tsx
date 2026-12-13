@@ -78,6 +78,12 @@ export default function EntrantFixturesPage() {
   }, [load]);
 
   const orderedFixtures = useMemo(() => data?.fixtures ?? [], [data]);
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (orderedFixtures.some((fixture) => target === `fixture-${fixture.id}`)) {
+      document.getElementById(target)?.scrollIntoView();
+    }
+  }, [orderedFixtures]);
   const isSnooker = data?.competition.sport_type === "snooker";
   const gameLabel = isSnooker ? "frame" : "rack";
   const gameLabelPlural = isSnooker ? "frames" : "racks";
@@ -156,7 +162,7 @@ export default function EntrantFixturesPage() {
           const opponentMaximum = Number.isInteger(chosen) ? fixture.bestOf - chosen : fixture.bestOf;
           const canSubmit = ["pending", "in_progress"].includes(fixture.status) && fixture.submission?.status !== "pending";
           return (
-            <section key={fixture.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section id={`fixture-${fixture.id}`} key={fixture.id} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Week {fixture.roundNo ?? "–"}{fixture.scheduledFor ? ` · from ${londonDate(fixture.scheduledFor)}` : ""}</p>

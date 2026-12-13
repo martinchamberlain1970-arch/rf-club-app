@@ -12,7 +12,10 @@ import rackAndFramePhoto from "@/photo/rackandframe.png";
 function readNextPath(): string {
   if (typeof window === "undefined") return "/";
   const raw = new URLSearchParams(window.location.search).get("next");
-  return raw || "/";
+  if (!raw?.startsWith("/") || /^\/[\/\\]/.test(raw)) return "/";
+  const target = new URL(raw, window.location.origin);
+  if (target.origin !== window.location.origin || target.pathname.startsWith("//")) return "/";
+  return `${target.pathname}${target.search}${target.hash}`;
 }
 
 function readSignupState(): string | null {
@@ -27,7 +30,6 @@ function readResetState(): string | null {
 
 export default function SignInPage() {
   const router = useRouter();
-  const nextPath = useMemo(() => readNextPath(), []);
   const signupState = useMemo(() => readSignupState(), []);
   const resetState = useMemo(() => readResetState(), []);
   const [email, setEmail] = useState("");
@@ -47,6 +49,7 @@ export default function SignInPage() {
 
   const onSignIn = async (e: FormEvent) => {
     e.preventDefault();
+    const nextPath = readNextPath();
     setMessage(null);
     const client = supabase;
     if (!client) {

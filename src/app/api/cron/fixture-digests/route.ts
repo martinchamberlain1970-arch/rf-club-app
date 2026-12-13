@@ -4,6 +4,7 @@ import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
+import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -112,7 +113,6 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
   const weekStart = addDays(today, -((weekday + 6) % 7));
   const windowEnd = addDays(weekStart, 7);
   const auditAction = catchUp ? "masters_catch_up_20261213" : "fixture_weekly_digest";
-  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://rf-club-app.vercel.app").replace(/\/$/, "");
 
   let competitionsQuery = client.from("competitions").select("id,name").eq("competition_format", "league").neq("league_schedule_mode", "one_day").eq("is_archived", false).eq("is_completed", false);
   if (catchUp) competitionsQuery = competitionsQuery.in("name", ["Greenhithe Legion Masters Pool 2026", "Greenhithe Legion Masters Snooker 2026"]);
@@ -149,7 +149,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
   }
   const signupIds = entries.map((entry) => entry.public_signup_id).filter(Boolean) as string[];
   const [signupResult, contactsResult] = await Promise.all([
-    signupIds.length ? client.from("public_competition_signups").select("id,email,fixture_access_token").in("id", signupIds) : Promise.resolve({ data: [], error: null }),
+    signupIds.length ? client.from("public_competition_signups").select("id,email").in("id", signupIds) : Promise.resolve({ data: [], error: null }),
     entries.length ? client.from("competition_entry_contacts").select("competition_entry_id,email").in("competition_entry_id", entries.map((entry) => entry.id)) : Promise.resolve({ data: [], error: null }),
   ]);
   if (signupResult.error || contactsResult.error) return NextResponse.json({ error: signupResult.error?.message ?? contactsResult.error?.message }, { status: 400 });
@@ -176,6 +176,7 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
 
   for (const playerId of playerIds) {
     if (alreadySent.has(playerId)) { skipped += 1; continue; }
+    const linkedUser = linkedByPlayer.get(playerId);
     const playerMatches = matches.filter((match) => !approvedResults.has(match.id) && (match.player1_id === playerId || match.player2_id === playerId));
     const upcoming: DigestItem[] = [];
     const outstanding: DigestItem[] = [];
@@ -195,22 +196,19 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       });
       if (!status) continue;
       const entry = entryByCompetitionPlayer.get(`${match.competition_id}:${playerId}`);
-      const signup = signupById.get(entry?.public_signup_id ?? "");
-      const tokenValue = entry?.fixture_access_token || signup?.fixture_access_token || null;
       const item: DigestItem = {
         matchId: match.id,
         competitionName,
         opponentName: names.get(match.player1_id === playerId ? match.player2_id : match.player1_id) || "Opponent",
         weekBeginning: displayScheduledFor,
         finalDeadline,
-        fixtureUrl: tokenValue ? `${siteUrl}/entrant/${tokenValue}` : `${siteUrl}/matches/${match.id}`,
+        fixtureUrl: fixtureEmailUrl(match.id, Boolean(linkedUser), entry?.fixture_access_token),
         status,
       };
       if (status === "result_review" || status === "reschedule_review") awaitingReview.push(item);
       else if (status === "scheduled") upcoming.push(item);
       else outstanding.push(item);
     }
-    const linkedUser = linkedByPlayer.get(playerId);
     const candidateEntries = entries.filter((entry) => entry.player_id === playerId);
     const candidateEmails = candidateEntries.flatMap((entry) => {
       const signup = signupById.get(entry.public_signup_id ?? "");
@@ -242,14 +240,17 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       ]), ""]),
       ...(groups.length ? [] : [clearMessage]),
       "",
+      `Open My Fixtures: ${myFixturesUrl}`,
+      `If prompted, sign in to Rack & Frame Club: ${fixtureSignInUrl}`,
+      "",
       "Rack & Frame Club",
     ];
     const html = brandedEmail({
       eyebrow: catchUp ? "Masters catch-up" : "Monday fixture update",
       title: "Your fixtures and outstanding matches",
       intro: `Hi ${playerName.split(/\s+/)[0]}, ${intro} All times are UK time.`,
-      bodyHtml: sections,
-      primaryButton: { label: "Open My Fixtures", url: `${siteUrl}/my-fixtures` },
+      bodyHtml: `${sections}<p style="margin:18px 0 0;font-size:13px">If a button does not open, copy this address into your browser and sign in if prompted:<br><a href="${myFixturesUrl}">${myFixturesUrl}</a></p>`,
+      primaryButton: { label: "Open My Fixtures", url: myFixturesUrl },
       footerNote: "This update is from Rack & Frame Club. Replies are not monitored.",
     });
     try {

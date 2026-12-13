@@ -4,13 +4,16 @@ import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
 import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { sendPushToUserIds } from "@/lib/push-server";
+import { fixtureEmailUrl, myFixturesUrl } from "@/lib/fixture-email-links";
+import { isSundayLastChance } from "@/lib/fixture-last-chance";
+import { isLegionMastersLeague } from "@/lib/legion-masters";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const cronSecret = process.env.CRON_SECRET;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type ReminderPhase = "overdue" | "final";
+type ReminderPhase = "overdue" | "final" | "sunday_last_chance";
 type MatchRow = {
   id: string;
   competition_id: string;
@@ -35,10 +38,15 @@ function phaseAction(phase: ReminderPhase) {
   return `fixture_reminder_auto_${phase}`;
 }
 
+function phaseKey(matchId: string, phase: ReminderPhase, deadline?: string) {
+  return `${matchId}:${phaseAction(phase)}${phase === "sunday_last_chance" ? `:${deadline ?? ""}` : ""}`;
+}
+
 function choosePhase(now: Date, match: MatchRow, competitionName: string, effectiveFinalDeadline?: Date | null): ReminderPhase | null {
   const originalDeadline = getLeagueFixtureDeadline(match.scheduled_for, competitionName);
   const finalDeadline = effectiveFinalDeadline ?? getLeagueFixtureEffectiveFinalDeadline(match.scheduled_for, competitionName);
   if (!originalDeadline || !finalDeadline || now >= finalDeadline) return null;
+  if (isLegionMastersLeague(competitionName) && isSundayLastChance(now, finalDeadline)) return "sunday_last_chance";
   if (now >= new Date(finalDeadline.getTime() - 7 * DAY_MS)) return "final";
   if (now > originalDeadline) return "overdue";
   return null;
@@ -66,7 +74,7 @@ async function sendFixtureReminder(
   const signupIds = entries.map((entry) => entry.public_signup_id).filter(Boolean) as string[];
   const [signupResult, savedContactResult] = await Promise.all([
     signupIds.length
-      ? client.from("public_competition_signups").select("id,email,fixture_access_token").in("id", signupIds)
+      ? client.from("public_competition_signups").select("id,email").in("id", signupIds)
       : Promise.resolve({ data: [], error: null }),
     entries.length
       ? client.from("competition_entry_contacts").select("competition_entry_id,email").in("competition_entry_id", entries.map((entry) => entry.id))
@@ -85,11 +93,15 @@ async function sendFixtureReminder(
     const player = playerById.get(playerId);
     return [playerId, player?.full_name?.trim() || player?.display_name || "Player"];
   }));
-  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://rf-club-app.vercel.app").replace(/\/$/, "");
-  const timingText = phase === "overdue"
+  const lastChance = phase === "sunday_last_chance";
+  const timingText = lastChance
+    ? `Today is your last day to play this fixture. The playing window closes ${formatDeadline(finalDeadline)} (UK time).`
+    : phase === "overdue"
     ? `The original fixture week, which ended ${formatDeadline(originalDeadline)}, has passed, but the fixture remains inside its permitted four-week playing window.`
     : `This is the final week for this fixture. The playing window closes ${formatDeadline(finalDeadline)}.`;
-  const actionText = phase === "final"
+  const actionText = lastChance
+    ? "Please play today and submit the result. If you can’t play, request a reschedule in the Club app today if a permitted date is available, or contact the organiser about an exception. A request is not an approved reschedule. Without a result or valid reschedule, the fixture can be voided with no points to either player."
+    : phase === "final"
     ? "Please arrange and play the fixture now, or ensure an agreed reschedule is correctly requested in Rack & Frame. If no result or valid reschedule is recorded by the final playing deadline, the fixture will be voided and neither player will receive points."
     : `Please arrange the fixture and record the result in Rack & Frame. If you need to move it, submit a reschedule request in the app. The final playing deadline is ${formatDeadline(finalDeadline)}.`;
 
@@ -101,26 +113,27 @@ async function sendFixtureReminder(
     const opponentId = playerId === match.player1_id ? match.player2_id : match.player1_id;
     const opponentName = names.get(opponentId) || "your opponent";
     const entry = entryByPlayer.get(playerId);
+    if (lastChance && participantIds.some((id) => !entryByPlayer.has(id))) continue;
     const signup = signupById.get(entry?.public_signup_id ?? "");
     const linkedUser = linkedUserByPlayer.get(playerId);
     const saved = savedByEntry.get(entry?.id ?? "");
     const email = saved?.email?.trim() || signup?.email?.trim() || linkedUser?.email?.trim() || null;
     if (!email) continue;
-    const token = entry?.fixture_access_token || signup?.fixture_access_token || null;
-    const fixtureUrl = token ? `${siteUrl}/entrant/${token}` : `${siteUrl}/matches/${match.id}`;
-    const subjectPrefix = phase === "final" ? "Final fixture reminder" : "Outstanding fixture reminder";
+    const fixtureUrl = fixtureEmailUrl(match.id, Boolean(linkedUser), entry?.fixture_access_token);
+    const subjectPrefix = lastChance ? "Masters fixture due today" : phase === "final" ? "Final fixture reminder" : "Outstanding fixture reminder";
     const subject = `${subjectPrefix}: ${playerName} vs ${opponentName}`;
-    const text = `Hi ${playerName.split(/\s+/)[0]},\n\nThis is an automatic reminder about your ${competitionName} fixture against ${opponentName}.\n\n${timingText}\n\n${actionText}\n\nView your fixture: ${fixtureUrl}\n\nRack & Frame Club`;
+    const text = `Hi ${playerName.split(/\s+/)[0]},\n\nThis is an automatic reminder about your ${competitionName} fixture against ${opponentName}.\n\n${timingText}\n\n${actionText}\n\nView your fixture: ${fixtureUrl}\n\nIf the link does not open, copy this address into your browser and sign in if prompted: ${myFixturesUrl}\n\nRack & Frame Club`;
     const html = brandedEmail({
       eyebrow: subjectPrefix,
       title: `${playerName} vs ${opponentName}`,
       intro: `Hi ${playerName.split(/\s+/)[0]}, this is an automatic reminder about your ${competitionName} fixture.`,
-      bodyHtml: `<p style="margin:0 0 14px"><strong>${escapeEmailHtml(timingText)}</strong></p><p style="margin:0">${escapeEmailHtml(actionText)}</p>`,
+      bodyHtml: `<p style="margin:0 0 14px"><strong>${escapeEmailHtml(timingText)}</strong></p><p style="margin:0">${escapeEmailHtml(actionText)}</p><p style="margin:18px 0 0;font-size:13px">If the button does not open, copy this address into your browser and sign in if prompted:<br><a href="${myFixturesUrl}">${myFixturesUrl}</a></p>`,
       primaryButton: { label: "View fixture", url: fixtureUrl },
       footerNote: "This is an automated fixture reminder from Rack & Frame Club. Replies are not monitored.",
     });
     try {
-      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null });
+      const emailResult = await sendEmail({ to: email, subject, text, html, replyTo: null,
+        idempotencyKey: lastChance ? `fixture-last-chance/${match.id}/${playerId}/${finalDeadline.toISOString()}` : undefined });
       sent += 1;
       try {
         await client.from("audit_logs").insert({
@@ -156,7 +169,7 @@ async function sendFixtureReminder(
   }
 
   const linkedUserIds = (linkedUsersResult.data ?? []).map((user) => user.id);
-  if (linkedUserIds.length) {
+  if (!lastChance && linkedUserIds.length) {
     await sendPushToUserIds(client, linkedUserIds, {
       title: phase === "final" ? "Final fixture reminder" : "Fixture reminder",
       body: `${names.get(match.player1_id)} vs ${names.get(match.player2_id)} · ${competitionName}`,
@@ -198,9 +211,9 @@ export async function GET(request: NextRequest) {
   const sentRecipientsByMatchPhase = new Map<string, Set<string>>();
   for (const row of auditResult.data ?? []) {
     if (row.action !== "fixture_reminder_recipient_sent") continue;
-    const meta = row.meta as { player_id?: string; phase?: ReminderPhase } | null;
+    const meta = row.meta as { player_id?: string; phase?: ReminderPhase; final_deadline?: string } | null;
     if (!meta?.player_id || !meta.phase) continue;
-    const key = `${row.entity_id}:${phaseAction(meta.phase)}`;
+    const key = phaseKey(row.entity_id, meta.phase, meta.final_deadline);
     const recipients = sentRecipientsByMatchPhase.get(key) ?? new Set<string>();
     recipients.add(meta.player_id);
     sentRecipientsByMatchPhase.set(key, recipients);
@@ -219,7 +232,7 @@ export async function GET(request: NextRequest) {
     const finalDeadline = getLeagueFixtureEffectiveFinalDeadline(deadlineMatch.scheduled_for, competitionName, exceptionUntil);
     const phase = choosePhase(now, { ...deadlineMatch, scheduled_for: deadlineMatch.scheduled_for }, competitionName, finalDeadline);
     if (!phase) continue;
-    const reminderKey = `${match.id}:${phaseAction(phase)}`;
+    const reminderKey = phaseKey(match.id, phase, finalDeadline?.toISOString());
     const alreadySentPlayerIds = sentRecipientsByMatchPhase.get(reminderKey) ?? new Set<string>();
     // Old audit rows did not identify recipients. Preserve their de-duplication behaviour;
     // new rows retry only the player whose delivery was missing or failed.
