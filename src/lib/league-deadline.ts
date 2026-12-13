@@ -124,6 +124,27 @@ export function getLeagueFixtureEffectiveFinalDeadline(
   return exceptionDeadline > normalDeadline ? exceptionDeadline : normalDeadline;
 }
 
+/** A follow-up move can use a later week still inside the original four-week window. */
+export function getAvailableFixtureRescheduleWeeks(
+  originalWeek: string | null | undefined,
+  approvedWeek: string | null | undefined,
+  competitionName: string | null | undefined,
+  now: Date,
+) {
+  if (!originalWeek) return [];
+  const original = originalWeek.slice(0, 10);
+  const approved = approvedWeek?.slice(0, 10);
+  const finalDeadline = getLeagueFixtureFinalDeadline(original, competitionName);
+  if (!finalDeadline || finalDeadline <= now) return [];
+  // An initial request changes the original week. After a move, the original week
+  // can be a later choice if the fixture had previously moved a week earlier.
+  return (approved ? [-7, 0, 7, 14] : [-7, 7, 14]).flatMap((offset) => {
+    const week = dateDaysAfter(original, offset);
+    const end = getLeagueFixtureDeadline(week, competitionName);
+    return week && (!approved || week > approved) && end && end > now && end <= finalDeadline ? [week] : [];
+  });
+}
+
 export function getLeagueFixturePlayingDates(originalWeek: string | null | undefined, competitionName?: string | null, exceptionUntil?: string | null) {
   if (!originalWeek || !/^\d{4}-\d{2}-\d{2}/.test(originalWeek)) return null;
   const closesAt = getLeagueFixtureEffectiveFinalDeadline(originalWeek, competitionName, exceptionUntil);

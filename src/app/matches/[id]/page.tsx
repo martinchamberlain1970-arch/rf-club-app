@@ -167,6 +167,7 @@ type FixtureDeadlinePolicy = {
   finalDeadline: string | null;
   claimWindowOpens: string | null;
   reviewUntil: string | null;
+  reschedule: { originalWeek: string | null; approvedWeek: string | null; pendingWeek: string | null; availableWeeks: string[] } | null;
 };
 
 type PlayingWindowException = {
@@ -188,13 +189,7 @@ const RESCHEDULE_REASONS = [
   "Other exceptional reason",
 ] as const;
 
-type RescheduleTiming = "earlier" | "later" | "later_two";
-
-function rescheduleTimingLabel(timing: RescheduleTiming) {
-  if (timing === "earlier") return "one week early";
-  if (timing === "later_two") return "two weeks later";
-  return "one week later";
-}
+const rescheduleWeekLabel = (week: string) => new Date(`${week}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" });
 
 const REJECTION_REASONS = [
   "Incorrect final score",
@@ -295,13 +290,6 @@ function getLeagueFixtureWindow(scheduledFor: string | null | undefined, schedul
     : getLeagueFixtureDeadline(scheduledFor, competitionName);
   if (!dueAt) return null;
   return { opensAt, dueAt };
-}
-
-function addDaysToIsoDate(isoDate: string, days: number) {
-  const [year, month, day] = isoDate.split("-").map((value) => Number.parseInt(value, 10));
-  if (!year || !month || !day) return isoDate;
-  const next = new Date(year, month - 1, day + days, 12, 0, 0, 0);
-  return next.toISOString().slice(0, 10);
 }
 
 async function withOperationTimeout<T>(operation: PromiseLike<T>, label: string, timeoutMs = 20_000): Promise<T> {
@@ -637,6 +625,7 @@ export default function MatchPage() {
                 finalDeadline: deadlineData.finalDeadline ?? null,
                 claimWindowOpens: deadlineData.claimWindowOpens ?? null,
                 reviewUntil: deadlineData.reviewUntil ?? null,
+                reschedule: deadlineData.reschedule ?? null,
               });
             }
           }
@@ -822,11 +811,12 @@ export default function MatchPage() {
     ].includes(viewerLinkedPlayerId);
   }, [match, viewerLinkedPlayerId]);
   const deadlineScheduledFor = useMemo(() => {
+    if (deadlinePolicy?.reschedule?.originalWeek) return deadlinePolicy.reschedule.originalWeek;
     const approved = rescheduleRequests
       .filter((request) => request.status === "approved")
       .sort((a, b) => a.created_at.localeCompare(b.created_at));
     return approved[0]?.original_scheduled_for ?? match?.scheduled_for ?? null;
-  }, [match?.scheduled_for, rescheduleRequests]);
+  }, [deadlinePolicy?.reschedule?.originalWeek, match?.scheduled_for, rescheduleRequests]);
   const leagueFixtureWindow = useMemo(() => {
     if (!match || competition?.competition_format !== "league") return null;
     const normalWindow = getLeagueFixtureWindow(deadlineScheduledFor, competition.league_schedule_mode ?? "weekly", competition.name);
@@ -842,30 +832,10 @@ export default function MatchPage() {
     if (now > leagueFixtureWindow.dueAt) return false;
     return Boolean(playingWindowException) || now >= leagueFixtureWindow.opensAt;
   }, [leagueFixtureWindow, playingWindowException]);
-  const pendingRescheduleForMatch = useMemo(
-    () => rescheduleRequests.find((request) => request.status === "pending") ?? null,
-    [rescheduleRequests]
-  );
+  const pendingRescheduleWeek = deadlinePolicy?.reschedule?.pendingWeek ?? rescheduleRequests.find((request) => request.status === "pending")?.requested_scheduled_for;
+  const approvedRescheduleWeek = deadlinePolicy?.reschedule?.approvedWeek ?? rescheduleRequests.find((request) => request.status === "approved")?.requested_scheduled_for;
+  const rescheduleTargetDates = deadlinePolicy?.reschedule?.availableWeeks ?? [];
   const latestRescheduleForMatch = useMemo(() => rescheduleRequests[0] ?? null, [rescheduleRequests]);
-  const approvedRescheduleForMatch = useMemo(
-    () => rescheduleRequests.find((request) => request.status === "approved") ?? null,
-    [rescheduleRequests]
-  );
-  const rescheduleTargetDates = useMemo(
-    () => match?.scheduled_for
-      ? {
-          earlier: addDaysToIsoDate(match.scheduled_for, -7),
-          later: addDaysToIsoDate(match.scheduled_for, 7),
-          later_two: addDaysToIsoDate(match.scheduled_for, 14),
-        }
-      : { earlier: null, later: null, later_two: null },
-    [match?.scheduled_for]
-  );
-  const earlierRescheduleStillPossible = useMemo(() => {
-    if (!rescheduleTargetDates.earlier) return false;
-    const targetWindow = getLeagueFixtureWindow(rescheduleTargetDates.earlier, "weekly", competition?.name);
-    return Boolean(targetWindow && new Date() <= targetWindow.dueAt);
-  }, [competition?.name, rescheduleTargetDates.earlier]);
   const canAdminEditFrames = Boolean(!isByeMatch && !isArchived && canAdminManageMatch && !adminReviewOnly);
   const canParticipantEditFrames = Boolean(
     !admin.loading &&
@@ -888,8 +858,8 @@ export default function MatchPage() {
       match?.scheduled_for &&
       !userPendingSubmission &&
       !userApprovedSubmission &&
-      !pendingRescheduleForMatch &&
-      !approvedRescheduleForMatch
+      !pendingRescheduleWeek &&
+      rescheduleTargetDates.length > 0
   );
   useEffect(() => {
     if (loading || !match || !competition || !viewerCanEditThisMatch || window.location.hash !== "#reschedule-fixture") return;
@@ -953,58 +923,39 @@ export default function MatchPage() {
       frames.every((frame) => frame.winner_side === 0)
   );
 
-  const requestLeagueReschedule = async (timing: RescheduleTiming) => {
+  const requestLeagueReschedule = async (targetDate: string) => {
     const client = supabase;
-    const targetDate = rescheduleTargetDates[timing];
-    if (!client || !admin.userId || !viewerLinkedPlayerId || !match?.scheduled_for || !targetDate) return;
-    if (timing === "earlier" && !earlierRescheduleStillPossible) {
-      setMessage("The earlier fixture week has already closed, so it can no longer be requested.");
-      return;
-    }
+    if (!client || !match || !rescheduleTargetDates.includes(targetDate)) return;
     setRequestingReschedule(true);
-    const insert = await client.from("league_reschedule_requests").insert({
-      match_id: match.id,
-      competition_id: match.competition_id,
-      requester_user_id: admin.userId,
-      requester_player_id: viewerLinkedPlayerId,
-      original_scheduled_for: match.scheduled_for,
-      requested_scheduled_for: targetDate,
-      status: "pending",
-      note: `${rescheduleReason.trim()} — ${rescheduleDetails.trim()}`,
-    });
-    setRequestingReschedule(false);
-    if (insert.error) {
-      const normalized = insert.error.message.toLowerCase();
-      if (normalized.includes("one_pending_per_match") || normalized.includes("duplicate key")) {
-        setMessage("This fixture already has an outstanding reschedule request.");
-        return;
-      }
-      setMessage(insert.error.message);
-      return;
+    try {
+      const { data: { session } } = await withOperationTimeout(client.auth.getSession(), "Checking your session", 12_000);
+      if (!session) { setMessage("Your session has expired. Please sign in again."); return; }
+      const response = await withOperationTimeout(fetch("/api/fixture-deadline-cases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ action: "request-reschedule", matchId: match.id, requestedWeek: targetDate, note: `${rescheduleReason.trim()} — ${rescheduleDetails.trim()}` }),
+      }), "Sending the reschedule request", 15_000);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.ok) { setMessage(payload?.error || "Could not send the reschedule request."); return; }
+      setDeadlinePolicy((previous) => previous?.reschedule ? { ...previous, reschedule: { ...previous.reschedule, pendingWeek: targetDate, availableWeeks: [] } } : previous);
+      setInfoModal({
+        title: "Fixture change request sent",
+        description: `The Super User will review your request for the week beginning ${rescheduleWeekLabel(targetDate)}. The move isn’t confirmed until approved, and the original final deadline does not change.`,
+      });
+      setReturnToFixturesAfterInfo(true);
+      await logAudit("league_reschedule_requested", {
+        entityType: "match", entityId: match.id, summary: `Player requested the week beginning ${rescheduleWeekLabel(targetDate)}.`,
+        meta: { competitionId: match.competition_id, originalScheduledFor: deadlineScheduledFor, requestedScheduledFor: targetDate },
+      });
+    } catch {
+      setMessage("The app could not confirm the request. Refresh this fixture to check before trying again.");
+    } finally {
+      setRequestingReschedule(false);
     }
-    const refresh = await client
-      .from("league_reschedule_requests")
-      .select("id,match_id,requester_user_id,requester_player_id,original_scheduled_for,requested_scheduled_for,status,reviewed_by_user_id,reviewed_at,note,created_at")
-      .eq("match_id", match.id)
-      .order("created_at", { ascending: false });
-    if (!refresh.error) {
-      setRescheduleRequests(((refresh.data ?? []) as unknown) as LeagueRescheduleRequest[]);
-    }
-    setInfoModal({
-      title: "Fixture change request sent",
-      description: `Your exceptional request has been sent to the Super User. If approved, this fixture will move ${rescheduleTimingLabel(timing)} to ${new Date(`${targetDate}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}, and result entry will open for that approved week.`,
-    });
-    setReturnToFixturesAfterInfo(true);
-    await logAudit("league_reschedule_requested", {
-      entityType: "match",
-      entityId: match.id,
-      summary: `Player requested fixture ${rescheduleTimingLabel(timing)}.`,
-      meta: { competitionId: match.competition_id, originalScheduledFor: match.scheduled_for, requestedScheduledFor: targetDate, timing, reason: rescheduleReason.trim() },
-    });
   };
 
-  const openRescheduleConfirmation = (timing: RescheduleTiming) => {
-    if (!match?.scheduled_for) return;
+  const openRescheduleConfirmation = (targetDate: string) => {
+    if (!rescheduleTargetDates.includes(targetDate)) return;
     if (!rescheduleReason.trim()) {
       setMessage("Select the exceptional reason for requesting a different fixture week.");
       return;
@@ -1013,23 +964,13 @@ export default function MatchPage() {
       setMessage("Briefly explain the reason for the request. Medical details are not required.");
       return;
     }
-    const targetDate = rescheduleTargetDates[timing];
-    if (!targetDate) return;
     setConfirmModal({
-      title: `Request fixture ${rescheduleTimingLabel(timing)}?`,
-      description: `This will ask the Super User to move this fixture from ${new Date(`${match.scheduled_for}T12:00:00`).toLocaleDateString("en-GB", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      })} to ${new Date(`${targetDate}T12:00:00`).toLocaleDateString("en-GB", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      })}. Reason: ${rescheduleReason.trim()} — ${rescheduleDetails.trim()}. Result entry will only open in the approved fixture week.`,
+      title: "Request a different week?",
+      description: `Ask the Super User to approve the week beginning ${rescheduleWeekLabel(targetDate)}. This does not extend the original final deadline. Reason: ${rescheduleReason.trim()} — ${rescheduleDetails.trim()}.`,
       confirmLabel: "Send request",
       onConfirm: async () => {
         setConfirmModal(null);
-        await requestLeagueReschedule(timing);
+        await requestLeagueReschedule(targetDate);
       },
     });
   };
@@ -3227,33 +3168,17 @@ export default function MatchPage() {
                     <p className="mt-1">
                       You may request one week early, one week later, or two weeks later for reasons such as holiday, illness or working away. The Super User approves the calendar change so both players can clearly see when the fixture has moved; the four-week playing window above remains available for result entry.
                     </p>
-                    {pendingRescheduleForMatch ? (
+                    {pendingRescheduleWeek ? (
                       <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-                        Reschedule requested for {new Date(`${pendingRescheduleForMatch.requested_scheduled_for}T12:00:00`).toLocaleDateString("en-GB", {
-                          weekday: "long",
-                          day: "numeric",
-                          month: "long",
-                        })}. Waiting for Super User review.
+                        Reschedule requested for the week beginning {rescheduleWeekLabel(pendingRescheduleWeek)}. Waiting for Super User review.
                       </p>
                     ) : null}
-                    {!pendingRescheduleForMatch && latestRescheduleForMatch?.status === "approved" ? (
+                    {approvedRescheduleWeek ? (
                       <p className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
-                        Change approved. This fixture is now open from {leagueFixtureWindow?.opensAt.toLocaleString("en-GB", {
-                          weekday: "long",
-                          day: "numeric",
-                          month: "long",
-                          hour: "numeric",
-                          minute: "2-digit",
-                        }) ?? "the updated start"} until {leagueFixtureWindow?.dueAt.toLocaleString("en-GB", {
-                          weekday: "long",
-                          day: "numeric",
-                          month: "long",
-                          hour: "numeric",
-                          minute: "2-digit",
-                        }) ?? "the updated weekly deadline"}.
+                        Approved playing week: {rescheduleWeekLabel(approvedRescheduleWeek)}. A further request does not extend the original playing window.
                       </p>
                     ) : null}
-                    {!pendingRescheduleForMatch && latestRescheduleForMatch?.status === "rejected" ? (
+                    {!pendingRescheduleWeek && latestRescheduleForMatch?.status === "rejected" ? (
                       <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-900">
                         Latest reschedule request was not approved.
                       </p>
@@ -3279,18 +3204,14 @@ export default function MatchPage() {
                           />
                         </label>
                         <div className="flex flex-wrap gap-2">
-                        <button type="button" disabled={requestingReschedule || !earlierRescheduleStillPossible} onClick={() => openRescheduleConfirmation("earlier")} className={buttonSecondaryClass}>
-                          Request one week early
-                        </button>
-                        <button type="button" disabled={requestingReschedule} onClick={() => openRescheduleConfirmation("later")} className={buttonSecondaryClass}>
-                          Request one week later
-                        </button>
-                        <button type="button" disabled={requestingReschedule} onClick={() => openRescheduleConfirmation("later_two")} className={buttonSecondaryClass}>
-                          Request two weeks later
-                        </button>
+                          {rescheduleTargetDates.map((week) => <button key={week} type="button" disabled={requestingReschedule} onClick={() => openRescheduleConfirmation(week)} className={buttonSecondaryClass}>
+                            Request week of {rescheduleWeekLabel(week)}
+                          </button>)}
                         </div>
-                        {!earlierRescheduleStillPossible ? <p className="basis-full text-xs text-slate-500">The earlier week has already closed.</p> : null}
                       </div>
+                    ) : null}
+                    {!pendingRescheduleWeek && approvedRescheduleWeek && deadlinePolicy?.reschedule && !rescheduleTargetDates.length && !userPendingSubmission && !userApprovedSubmission ? (
+                      <p className="mt-2 text-sm text-slate-600">No further reschedule is available within the original four-week window. Contact the organiser if you need an exception.</p>
                     ) : null}
                   </div>
                 </section>

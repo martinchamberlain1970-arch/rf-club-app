@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { buildLeagueFixtureAnchorMap, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureWalkoverReviewUntil } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureEffectiveFinalDeadline, getLeagueFixtureWalkoverReviewUntil } from "@/lib/league-deadline";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -12,6 +12,10 @@ type DeadlineMatch = {
   competition_id: string;
   player1_id: string | null;
   player2_id: string | null;
+  team1_player1_id: string | null;
+  team1_player2_id: string | null;
+  team2_player1_id: string | null;
+  team2_player2_id: string | null;
   scheduled_for: string | null;
   status: string;
   is_archived: boolean | null;
@@ -40,12 +44,36 @@ async function authorize(request: NextRequest) {
 }
 
 async function loadContext(admin: SupabaseClient, matchId: string) {
-  const matchResult = await admin.from("matches").select("id,competition_id,player1_id,player2_id,scheduled_for,status,is_archived").eq("id", matchId).maybeSingle();
+  const matchResult = await admin.from("matches").select("id,competition_id,player1_id,player2_id,team1_player1_id,team1_player2_id,team2_player1_id,team2_player2_id,scheduled_for,status,is_archived").eq("id", matchId).maybeSingle();
   if (matchResult.error || !matchResult.data) return { error: matchResult.error?.message ?? "Fixture not found." } as const;
   const match = matchResult.data as unknown as DeadlineMatch;
   const competitionResult = await admin.from("competitions").select("id,name,competition_format,league_schedule_mode,is_archived,is_completed").eq("id", match.competition_id).maybeSingle();
   if (competitionResult.error || !competitionResult.data) return { error: competitionResult.error?.message ?? "Competition not found." } as const;
   return { match, competition: competitionResult.data as unknown as DeadlineCompetition } as const;
+}
+
+function isParticipant(match: DeadlineMatch, playerId: string | null) {
+  return Boolean(playerId && [match.player1_id, match.player2_id, match.team1_player1_id, match.team1_player2_id, match.team2_player1_id, match.team2_player2_id].includes(playerId));
+}
+
+async function loadRescheduleStatus(admin: SupabaseClient, match: DeadlineMatch, competition: DeadlineCompetition) {
+  const [requests, submissions] = await Promise.all([
+    admin.from("league_reschedule_requests").select("match_id,status,original_scheduled_for,requested_scheduled_for,created_at").eq("match_id", match.id).in("status", ["pending", "approved"]).order("created_at", { ascending: true }).order("id", { ascending: true }),
+    admin.from("result_submissions").select("id").eq("match_id", match.id).in("status", ["pending", "approved"]).limit(1),
+  ]);
+  if (requests.error || submissions.error) return null;
+  const rows = requests.data ?? [];
+  const approved = rows.filter((row) => row.status === "approved");
+  const originalWeek = buildLeagueFixtureAnchorMap(approved).get(match.id) ?? match.scheduled_for;
+  const approvedWeek = approved.at(-1)?.requested_scheduled_for ?? null;
+  const pendingWeek = rows.find((row) => row.status === "pending")?.requested_scheduled_for ?? null;
+  const hasOpponents = Boolean(match.player1_id && match.player2_id && match.player1_id !== match.player2_id)
+    || Boolean(match.team1_player1_id && match.team2_player1_id && match.team1_player1_id !== match.team2_player1_id);
+  const availableWeeks = !pendingWeek && !submissions.data?.length && !match.is_archived && ["pending", "in_progress"].includes(match.status)
+    && hasOpponents
+    && competition.competition_format === "league" && competition.league_schedule_mode !== "one_day" && !competition.is_archived && !competition.is_completed
+    ? getAvailableFixtureRescheduleWeeks(originalWeek, approvedWeek, competition.name, new Date()) : [];
+  return { originalWeek, approvedWeek, pendingWeek, availableWeeks };
 }
 
 export async function GET(request: NextRequest) {
@@ -56,8 +84,8 @@ export async function GET(request: NextRequest) {
   const context = await loadContext(auth.admin, matchId);
   if ("error" in context) return NextResponse.json({ error: context.error }, { status: 404 });
   const { match, competition } = context;
-  const participant = auth.appUser.linked_player_id === match.player1_id || auth.appUser.linked_player_id === match.player2_id;
-  const manager = ["admin", "owner"].includes(String(auth.appUser.role ?? ""));
+  const participant = isParticipant(match, auth.appUser.linked_player_id);
+  const manager = ["admin", "owner", "super"].includes(String(auth.appUser.role ?? ""));
   if (!participant && !manager) return NextResponse.json({ error: "You cannot view this fixture deadline case." }, { status: 403 });
   const eventsResult = await auth.admin
     .from("audit_logs")
@@ -68,10 +96,10 @@ export async function GET(request: NextRequest) {
     .order("created_at", { ascending: false });
   if (eventsResult.error) return NextResponse.json({ error: eventsResult.error.message }, { status: 400 });
   const openedEvent = (eventsResult.data ?? []).find((event) => event.action === "fixture_deadline_review_opened");
-  const approvedReschedules = await auth.admin.from("league_reschedule_requests").select("match_id,original_scheduled_for,created_at").eq("match_id", matchId).eq("status", "approved").order("created_at", { ascending: true });
+  const reschedule = await loadRescheduleStatus(auth.admin, match, competition);
   const deadlineException = await auth.admin.from("league_fixture_deadline_exceptions").select("extended_until").eq("match_id", matchId).eq("is_active", true).maybeSingle();
-  if (approvedReschedules.error || deadlineException.error) return NextResponse.json({ error: approvedReschedules.error?.message ?? deadlineException.error?.message }, { status: 400 });
-  const deadlineScheduledFor = buildLeagueFixtureAnchorMap(approvedReschedules.data ?? []).get(matchId) ?? match.scheduled_for;
+  if (!reschedule || deadlineException.error) return NextResponse.json({ error: "Could not load the fixture deadline." }, { status: 400 });
+  const deadlineScheduledFor = reschedule.originalWeek;
   const finalDeadline = getLeagueFixtureEffectiveFinalDeadline(deadlineScheduledFor, competition.name, deadlineException.data?.extended_until ?? null)?.toISOString() ?? null;
   const reviewUntil = getLeagueFixtureWalkoverReviewUntil(deadlineScheduledFor, competition.name, deadlineException.data?.extended_until ?? null)?.toISOString() ?? null;
   const deadlineCase = openedEvent
@@ -83,13 +111,40 @@ export async function GET(request: NextRequest) {
     finalDeadline,
     claimWindowOpens: finalDeadline,
     reviewUntil,
+    reschedule,
   });
 }
 
 export async function POST(request: NextRequest) {
   const auth = await authorize(request);
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  return NextResponse.json({
-    error: "Scheduling evidence is no longer used for deadline outcomes. Record the result or submit a valid reschedule within the four-week playing window.",
-  }, { status: 410 });
+  const body = await request.json().catch(() => null);
+  if (body?.action !== "request-reschedule") {
+    return NextResponse.json({ error: "Scheduling evidence is no longer used for deadline outcomes. Record the result or request a reschedule." }, { status: 410 });
+  }
+  const matchId = String(body.matchId ?? "");
+  const requestedWeek = String(body.requestedWeek ?? "");
+  const note = typeof body.note === "string" ? body.note.trim() : "";
+  if (!UUID_PATTERN.test(matchId) || !/^\d{4}-\d{2}-\d{2}$/.test(requestedWeek) || note.length < 5 || note.length > 400) {
+    return NextResponse.json({ error: "Choose an available week and briefly explain the exceptional reason." }, { status: 400 });
+  }
+  const context = await loadContext(auth.admin, matchId);
+  if ("error" in context) return NextResponse.json({ error: "Fixture not found." }, { status: 404 });
+  if (!isParticipant(context.match, auth.appUser.linked_player_id)) {
+    return NextResponse.json({ error: "Only fixture participants can request a different week." }, { status: 403 });
+  }
+  const status = await loadRescheduleStatus(auth.admin, context.match, context.competition);
+  if (!status) return NextResponse.json({ error: "Could not verify available playing weeks." }, { status: 503 });
+  if (!status.originalWeek || !status.availableWeeks.includes(requestedWeek)) {
+    return NextResponse.json({ error: "That week is no longer available within the original four-week window, or a result or request is already awaiting review." }, { status: 409 });
+  }
+  const inserted = await auth.admin.from("league_reschedule_requests").insert({
+    match_id: matchId, competition_id: context.match.competition_id, requester_user_id: auth.user.id,
+    requester_player_id: auth.appUser.linked_player_id, original_scheduled_for: status.originalWeek,
+    requested_scheduled_for: requestedWeek, status: "pending", note,
+  });
+  if (inserted.error) return NextResponse.json({
+    error: inserted.error.code === "23505" ? "A reschedule request is already awaiting review for this fixture." : "The reschedule request could not be saved.",
+  }, { status: inserted.error.code === "23505" ? 409 : 500 });
+  return NextResponse.json({ ok: true, pendingWeek: requestedWeek });
 }

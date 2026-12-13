@@ -29,7 +29,6 @@ export function sundayFixtureStatus(input: {
   finalDate: string;
   pendingResult: boolean;
   pendingReschedule: boolean;
-  approvedReschedule: boolean;
   rescheduleWeeks: string[];
 }): SundayFixtureStatus | null {
   if (input.pendingResult || input.pendingReschedule) return "review";
@@ -37,5 +36,5 @@ export function sundayFixtureStatus(input: {
   if (input.now >= input.finalDeadline) return "expired";
   if (input.today === input.finalDate) return "due_today";
   if (input.now >= input.normalDeadline) return "exception";
-  return !input.approvedReschedule && input.rescheduleWeeks.length ? "reschedule" : "play";
+  return input.rescheduleWeeks.length ? "reschedule" : "play";
 }

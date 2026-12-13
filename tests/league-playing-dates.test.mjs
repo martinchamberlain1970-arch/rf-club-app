@@ -14,7 +14,7 @@ function load(path, imports = {}) {
   return exports;
 }
 
-const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureDeadlineOnDate } = load("../src/lib/league-deadline.ts", {
+const { getLeagueFixturePlayingDates, buildLeagueFixtureAnchorMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureDeadlineOnDate } = load("../src/lib/league-deadline.ts", {
   "@/lib/legion-masters": load("../src/lib/legion-masters.ts"),
 });
 const pool = "Greenhithe Legion Masters Pool 2026";
@@ -47,4 +47,14 @@ test("6pm applies to Masters Sundays from 20 December, not to already announced 
   assert.equal(getLeagueFixtureDeadlineOnDate("2026-12-21", pool).toISOString(), "2026-12-21T22:30:00.000Z");
   assert.equal(getLeagueFixtureDeadline("2026-12-14", "Other club league").toISOString(), "2026-12-20T21:00:00.000Z");
   assert.equal(getLeagueFixtureFinalDeadline("2027-03-08", pool).toISOString(), "2027-03-28T17:00:00.000Z");
+});
+
+test("repeat reschedules can only move later within the original four weeks", () => {
+  const weeks = (original, approved, now) => Array.from(getAvailableFixtureRescheduleWeeks(original, approved, pool, new Date(now)));
+  const today = "2026-12-13T10:00:00Z";
+  assert.deepEqual(weeks("2026-11-23", "2026-12-07", today), []);
+  assert.deepEqual(weeks("2026-12-14", "2026-12-21", today), ["2026-12-28"]);
+  assert.deepEqual(weeks("2026-12-14", "2026-12-07", today), ["2026-12-14", "2026-12-21", "2026-12-28"]);
+  assert.deepEqual(weeks("2026-12-14", null, "2026-12-13T22:30:00Z"), ["2026-12-21", "2026-12-28"]);
+  assert.deepEqual(weeks("2026-12-14", "2026-12-21", "2027-01-03T18:00:00Z"), []);
 });

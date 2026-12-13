@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { brandedEmail, escapeEmailHtml } from "@/lib/email-template";
-import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
+import { buildLeagueFixtureAnchorMap, buildLeagueFixtureDeadlineExceptionMap, getAvailableFixtureRescheduleWeeks, getLeagueFixtureDeadline, getLeagueFixtureFinalDeadline, getLeagueFixtureEffectiveFinalDeadline } from "@/lib/league-deadline";
 import { hasMailerConfig, sendEmail } from "@/lib/mailer";
 import { fixtureDigestStatus } from "@/lib/fixture-digest-status";
 import { fixtureEmailUrl, fixtureSignInUrl, myFixturesUrl } from "@/lib/fixture-email-links";
@@ -228,15 +228,15 @@ async function runDigest(client: SupabaseClient, catchUp?: { userId: string; ema
       const pendingReschedule = pendingReschedules.has(match.id);
       const approvedReschedule = latestApprovedRescheduleByMatch.has(match.id);
       const normalDeadline = sunday ? getLeagueFixtureFinalDeadline(deadlineScheduledFor, competitionName) : null;
-      const rescheduleOptions = sunday && normalDeadline && linkedUser && !approvedReschedule ? [-7, 7, 14].flatMap((days) => {
-        const week = addDays(deadlineScheduledFor.slice(0, 10), days);
+      const rescheduleOptions = sunday && normalDeadline && linkedUser ? getAvailableFixtureRescheduleWeeks(
+        deadlineScheduledFor, latestApprovedRescheduleByMatch.get(match.id)?.requested_scheduled_for, competitionName, now,
+      ).flatMap((week) => {
         const closesAt = getLeagueFixtureDeadline(week, competitionName);
-        return closesAt && closesAt > now && closesAt <= normalDeadline && week !== displayScheduledFor.slice(0, 10)
-          ? [{ week, closesAt, earlier: days < 0 }] : [];
+        return closesAt ? [{ week, closesAt, earlier: week < deadlineScheduledFor.slice(0, 10) }] : [];
       }) : [];
       const sundayStatus = normalDeadline ? sundayFixtureStatus({
         now, today, opensOn: addDays(deadlineScheduledFor.slice(0, 10), -7), normalDeadline, finalDeadline, finalDate: londonDateIso(finalDeadline),
-        pendingResult, pendingReschedule, approvedReschedule, rescheduleWeeks: rescheduleOptions.map(({ week }) => week),
+        pendingResult, pendingReschedule, rescheduleWeeks: rescheduleOptions.map(({ week }) => week),
       }) : null;
       if (sunday && !sundayStatus) continue;
       const status = fixtureDigestStatus({

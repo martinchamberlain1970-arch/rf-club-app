@@ -14,14 +14,13 @@ const nextDeadline = new Date("2026-12-27T18:00:00Z");
 const base = {
   today, now: new Date(`${today}T08:15:00Z`), opensOn: "2026-12-07",
   normalDeadline: nextDeadline, finalDeadline: nextDeadline, finalDate: "2026-12-27",
-  pendingResult: false, pendingReschedule: false, approvedReschedule: false, rescheduleWeeks: ["2026-12-21"],
+  pendingResult: false, pendingReschedule: false, rescheduleWeeks: ["2026-12-21"],
 };
 const status = (input = {}) => classify({ ...base, ...input });
 
-test("one upcoming playable fixture can be rescheduled; future, closed-option and already moved fixtures are distinguished", () => {
+test("playable fixtures can be rescheduled when the original window has an available week", () => {
   assert.equal(status(), "reschedule");
   assert.equal(status({ opensOn: "2026-12-21" }), null);
-  assert.equal(status({ approvedReschedule: true }), "play");
   assert.equal(status({ rescheduleWeeks: [] }), "play");
 });
 
